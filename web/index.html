@@ -97,12 +97,17 @@
   <main id="main" tabindex="-1">
     <!-- RIDE: the cluster ---------------------------------------------------->
     <section id="view-ride" class="view cluster" aria-label="Ride display">
-      <!-- Each ride mode has its own cluster. Only the one for the bike's mode is shown (see [data-mode] in style.css). -->
+      <!-- Six cluster designs. Each ride mode shows the design the rider picked for it (cluster[data-design], set in app.js);
+           by default Street, Rain and Offroad each have their own. The first three are fixed drawings that stretch sideways;
+           Classic dial, Minimal and Race are drawn by app.js for the exact screen size and carry the rider's values inside. -->
       <div class="stage">
+        <div class="layout layout-gen layout-dial" data-design="dial"><svg class="screen-svg gen-svg" role="img" aria-label="Classic dial cluster"></svg></div>
+        <div class="layout layout-gen layout-minimal" data-design="minimal"><svg class="screen-svg gen-svg" role="img" aria-label="Minimal cluster"></svg></div>
+        <div class="layout layout-gen layout-race" data-design="race"><svg class="screen-svg gen-svg" role="img" aria-label="Race cluster"></svg></div>
 
         <!-- STREET: a glowing rev line that climbs a ramp and rises gently along the top, blue to white to red. Ride mode and
              rider aids sit inside its bend, pedals under the ramp, italic speed in the middle, gear and fuel on the right. -->
-        <div class="layout layout-street">
+        <div class="layout layout-street" data-design="street">
           <svg class="screen-svg wide-svg" viewBox="0 0 1760 700" role="img" aria-label="Street cluster">
             <g class="sweep" data-stretch="x1" data-x0="40" data-y0="450" data-angle="37" data-r="200" data-top="156" data-x1="1680" data-rise="60" data-glow="120" data-num="48" data-font="40"></g>
 
@@ -169,7 +174,7 @@
         </div>
 
         <!-- RAIN: reduced and calm, after BMW's Pure Ride screen: a rev counter of very thin bars, big light speed, grip status. -->
-        <div class="layout layout-rain">
+        <div class="layout layout-rain" data-design="rain">
           <svg class="screen-svg wide-svg" viewBox="0 0 1600 700" role="img" aria-label="Rain cluster">
             <g class="mode-badge"><use data-mode-icon href="#i-cloud-rain" x="60" y="34" width="40" height="40"/><text x="112" y="68" font-size="34" data-bind="rideMode">--</text></g>
             <g class="segbar" data-stretch="w" data-kind="rpm" data-x="60" data-y="92" data-w="1480" data-h="64" data-n="130" data-gap="9"></g>
@@ -233,7 +238,7 @@
 
         <!-- OFFROAD: after rally and adventure TFTs (Ducati DesertX, Africa Twin): big speed and gear, straight rev bar,
              fuel and coolant as edge gauges, rider aids as plain status pills. -->
-        <div class="layout layout-offroad">
+        <div class="layout layout-offroad" data-design="offroad">
           <svg class="screen-svg wide-svg" viewBox="0 0 1600 700" role="img" aria-label="Offroad cluster">
             <g class="mode-badge"><rect x="50" y="30" width="230" height="60" rx="10"/><use data-mode-icon href="#i-mountains" x="66" y="40" width="40" height="40"/><text x="116" y="72" font-size="32" data-bind="rideMode">--</text></g>
             <g class="segbar" data-stretch="w" data-kind="rpm" data-x="310" data-y="30" data-w="1240" data-h="60" data-n="48" data-gap="6"></g>
@@ -304,14 +309,15 @@
         </div>
       </div>
 
-      <div class="tiles-row">
-        <div class="cluster-alert" id="cluster-alert" role="alert" hidden></div>
+      <div class="tiles-row" id="tiles-row">
         <div class="tiles" id="tiles" aria-label="Tiles"></div>
         <div class="tiles-actions">
           <button type="button" class="key small" id="open-trips"><svg class="i" aria-hidden="true"><use href="#i-path"/></svg>Trips</button>
-          <button type="button" class="key small" id="edit-tiles"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Edit tiles</button>
+          <button type="button" class="key small" id="edit-tiles"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Customise</button>
         </div>
       </div>
+      <!-- Warnings cover the bottom of the screen (the tiles, or the value boxes of a full-screen design), never the speed. -->
+      <div class="cluster-alert" id="cluster-alert" role="alert" hidden></div>
 
       <!-- Shown for a moment when the ride mode changes, like the bike's own display. -->
       <div class="mode-splash" id="mode-splash" aria-hidden="true" hidden>
@@ -689,10 +695,10 @@
           <p class="hint" id="shift-state"></p>
         </div>
         <div class="cal-block">
-          <h2>Cluster themes</h2>
-          <p class="hint">Pick a colour for each ride mode. The cluster changes colour when you change mode on the bike.</p>
+          <h2>Cluster designs and colours</h2>
+          <p class="hint">Pick a design and a colour for each ride mode. The cluster changes when you change mode on the bike. On the ride screen, <b>Customise</b> changes the mode you are in.</p>
           <div id="palette-picker" class="palette-picker"></div>
-          <div class="buttons"><button type="button" id="palette-default" class="quiet">Use the default colours</button></div>
+          <div class="buttons"><button type="button" id="palette-default" class="quiet">Use the default designs and colours</button></div>
         </div>
       </div>
 
@@ -719,10 +725,14 @@
     <button type="button" id="connect" class="key primary"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"/></svg><span id="connect-text">Connect</span></button>
   </nav>
 
-  <dialog id="tiles-dialog">
+  <dialog id="tiles-dialog" class="look-dialog">
     <form id="tiles-form" method="dialog">
-      <h2>Ride screen tiles</h2>
-      <p class="hint">Choose what each tile shows, in order. Up to 8 tiles. Tap a trip or fuel tile while riding to open the trip details.</p>
+      <h2>Ride screen</h2>
+      <h3 id="look-title">Design for Street mode</h3>
+      <div class="design-picker" id="design-picker" role="radiogroup" aria-labelledby="look-title"></div>
+      <div class="palette-row single" id="palette-picker-mode"></div>
+      <h3>Values</h3>
+      <p class="hint" id="tiles-hint">Choose what to show, in order, up to 8. Classic dial, Minimal and Race show the first four inside the cluster; the rest go in tiles underneath, as many as fit at a readable size. Tap a trip or fuel value while riding to open the trip details.</p>
       <ol class="tile-slots" id="tile-slots"></ol>
       <div class="buttons">
         <button type="button" id="tiles-add" class="quiet"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a tile</button>

@@ -2,6 +2,7 @@ import { Trip, AutoSpeedCalibrator, RearBrake, BLE, commands, crc32, otaCommands
   decodeSignal, validateSignal, toCsv, KTM_MAP, DEFAULT_CALIBRATION, sanitizeCalibration, decodeKtm, IdHunter, maskLabel, demoFrames } from './core.mjs';
 import { TRIP_KINDS, AUTO_TRIP_GAP_MS, autoTripEnded, worthLogging, tripRecord, acceptFix, routePath, toGpx } from './triplog.mjs';
 import { TripStore, TripSync } from './tripstore.mjs';
+import { DESIGNS, DESIGN_DEFAULT, DESIGN_THUMBS, drawDesign } from './designs.mjs';
 
 const $ = id => document.getElementById(id);
 const demo = new URLSearchParams(location.search).has('demo');
@@ -9,7 +10,7 @@ const demo = new URLSearchParams(location.search).has('demo');
 // Demo data must never touch the real bike's trips, calibration or saved signals.
 const scope = demo ? '-demo' : '';
 const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
-  autoTrip: `adv390-autotrip-v1${scope}`, sync: 'adv390-sync-v1', gps: 'adv390-gps-v1' };
+  autoTrip: `adv390-autotrip-v1${scope}`, sync: 'adv390-sync-v1', gps: 'adv390-gps-v1', design: 'adv390-design-v1' };
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { notice('Browser storage is unavailable; settings last until you close this page.'); } };
 
@@ -370,9 +371,19 @@ const PALETTES = [
 ];
 const PALETTE_DEFAULT = { Street: 'orange', Rain: 'blue', Offroad: 'yellow' };
 let palettes = { ...PALETTE_DEFAULT, ...load(keys.palette, {}) };
-function applyPalette() {
-  const cluster = $('view-ride');
-  cluster.dataset.palette = palettes[cluster.dataset.mode] ?? palettes.Street;
+// Each ride mode has a design (the graphics) and a palette (the colours). A mode the dashboard does not know uses Street's.
+let designs = { ...DESIGN_DEFAULT, ...load(keys.design, {}) };
+const lookMode = () => (PALETTE_DEFAULT[$('view-ride').dataset.mode] ? $('view-ride').dataset.mode : 'Street');
+const designOf = mode => (DESIGNS.some(d => d.id === designs[mode]) ? designs[mode] : DESIGN_DEFAULT[mode] ?? 'street');
+function applyLook() {
+  const cluster = $('view-ride'), mode = lookMode();
+  cluster.dataset.palette = palettes[mode] ?? palettes.Street;
+  const design = designOf(mode);
+  if (cluster.dataset.design === design) return;
+  cluster.dataset.design = design;
+  cluster.classList.toggle('drawn', !!DESIGNS.find(d => d.id === design)?.drawn);
+  rideEls = null;
+  requestAnimationFrame(fitScreens);
 }
 function shiftStage(rpm) {
   const now = performance.now();
@@ -492,7 +503,51 @@ function buildGauges() {
 // and gains width. Groups marked data-anchor="right" or "center" move with that edge or the middle; data-stretch
 // lengthens a rev bar (x1), a bar or scale (w), a rect (width), a rule (x2) or a red zone (zone <share>).
 // A stage narrower than the drawing keeps the drawing whole and centres it.
+// The drawn designs (Classic dial, Minimal, Race) are redrawn for the stage whenever its size changes. A fixed drawing
+// that would leave empty bands above and below (a tall phone, a tablet) gives that height to the tiles instead.
+const activeLayout = () => $('view-ride').querySelector(`.layout[data-design="${$('view-ride').dataset.design || 'street'}"]`);
+let slotCount = 0, tileCapacity = 8, fitting = false;
 function fitScreens() {
+  if (fitting) return;
+  fitting = true;
+  try { fitStage(); fitWideScreens(); } finally { fitting = false; }
+}
+function fitStage() {
+  const cluster = $('view-ride'), stage = cluster.querySelector('.stage'), layout = activeLayout();
+  if (cluster.hidden || !layout) return;
+  const genSvg = layout.querySelector('.gen-svg');
+  slotCount = genSvg ? layout.querySelectorAll('[data-slot]').length || 4 : 0;
+  // How many tiles fit at a readable size: about 125 px each lying down, two columns of two rows standing up.
+  const portrait = matchMedia('(max-width: 760px)').matches && !matchMedia('(orientation: landscape)').matches;
+  tileCapacity = portrait ? 4 : Math.max(2, Math.min(8, Math.floor((cluster.clientWidth - 70) / 125)));
+  $('tiles-row').classList.toggle('bare', tiles.length <= slotCount);
+  stage.style.height = '';
+  cluster.classList.remove('roomy');
+  if (genSvg) {
+    const box = genSvg.getBoundingClientRect(), W = Math.round(box.width), H = Math.round(box.height);
+    if (W < 40 || H < 40 || genSvg.dataset.size === `${W}x${H}`) return;
+    genSvg.dataset.size = `${W}x${H}`;
+    genSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    genSvg.innerHTML = drawDesign(layout.dataset.design, W, H, { revMax: REV_MAX, revWarn: REV_WARN });
+    slotCount = layout.querySelectorAll('[data-slot]').length;
+    rideEls = null;
+    tileSignature = '';
+    render();
+    return;
+  }
+  const svg = [...layout.querySelectorAll('.screen-svg')].find(s => getComputedStyle(s).display !== 'none');
+  if (!svg) return;
+  const [, , w0, h0] = (svg.dataset.viewbox ??= svg.getAttribute('viewBox')).split(' ').map(Number);
+  const box = stage.getBoundingClientRect(), natural = box.width * h0 / w0;
+  if (box.height && natural < box.height * 0.9) {
+    stage.style.height = `${Math.round(natural)}px`;
+    cluster.classList.add('roomy');
+    // Never at the cost of scrolling: if the tiles then need more height than is left, the drawing shrinks instead.
+    const main = cluster.parentElement;
+    if (main.scrollHeight > main.clientHeight + 1) { stage.style.height = ''; cluster.classList.remove('roomy'); }
+  }
+}
+function fitWideScreens() {
   let changed = false;
   for (const svg of document.querySelectorAll('.wide-svg')) {
     const box = svg.getBoundingClientRect();
@@ -542,7 +597,8 @@ function renderLamps(tel) {
 let rideEls = null;
 function rideElements() {
   const q = sel => [...$('view-ride').querySelectorAll(sel)];
-  return rideEls ??= { bind: q('[data-bind]'), meter: q('[data-meter]'), segbars: q('.segbar'), alertGroups: q('[data-alert]'), leanRot: q('[data-lean-rot]'), engine: q('[data-engine]'), uncal: q('[data-show="uncal"]'), modeIcon: q('[data-mode-icon]') };
+  return rideEls ??= { bind: q('[data-bind]'), meter: q('[data-meter]'), segbars: q('.segbar'), alertGroups: q('[data-alert]'), leanRot: q('[data-lean-rot]'), engine: q('[data-engine]'), uncal: q('[data-show="uncal"]'), modeIcon: q('[data-mode-icon]'),
+    needle: q('[data-needle]'), arc: q('[data-arc]'), leds: q('[data-leds]'), slots: activeLayout()?.querySelectorAll('[data-slot]') ?? [] };
 }
 
 function renderRide(tel) {
@@ -597,6 +653,15 @@ function renderRide(tel) {
     node.dataset.state = engine ?? '';
     node.title = engine === 'No data' ? 'No engine frames: ignition off, or the reader lost power (the bike\'s USB socket switches off while cranking)' : '';
   }
+  const revs = clamp01(rpm / REV_MAX);
+  for (const g of el.needle) g.style.transform = `rotate(${(Number(g.dataset.a0) + (g.dataset.a1 - g.dataset.a0) * revs).toFixed(1)}deg)`;
+  for (const p of el.arc) { p.setAttribute('stroke-dasharray', `${revs.toFixed(4)} 1`); p.classList.toggle('limit', rpm >= REV_WARN); }
+  for (const g of el.leds) {
+    const lit = Math.round(clamp01((rpm - g.dataset.from) / (g.dataset.to - g.dataset.from)) * g.children.length);
+    [...g.children].forEach((led, i) => led.classList.toggle('on', i < lit));
+    g.classList.toggle('limit', shift.on && rpm >= shift.stage2);
+  }
+  renderSlots(tel, el.slots);
   for (const node of el.uncal) node.toggleAttribute('hidden', !!calibration.speedCalibrated); // works on SVG too
   for (const node of el.modeIcon) node.setAttribute('href', iconRef(RIDE_MODE_ICONS[tel.rideMode] ?? 'motorcycle'));
 
@@ -614,14 +679,14 @@ function renderRide(tel) {
   renderAlert(tel);
 }
 
-// Each ride mode has its own cluster: colours, texture and layout come from [data-mode] in the stylesheet.
+// Each ride mode has its own look: the design (graphics) and palette (colours) chosen for it, see applyLook.
 let splashTimer = 0;
 function renderMode(tel) {
   const cluster = $('view-ride'), next = tel.rideMode;
   if (!next || cluster.dataset.mode === next) return;
   const first = !cluster.dataset.mode;
   cluster.dataset.mode = next;
-  applyPalette();
+  applyLook();
   if (first) return; // No splash for the mode the bike was already in.
   const splash = $('mode-splash');
   $('splash-icon').setAttribute('href', iconRef(RIDE_MODE_ICONS[next] ?? 'motorcycle'));
@@ -722,16 +787,33 @@ const DEFAULT_TILES = ['economyNow', 'trip1Economy', 'trip1', 'coolant'], MAX_TI
 let tiles = load(keys.tiles, DEFAULT_TILES).filter(w => WIDGETS[w]).slice(0, MAX_TILES);
 let tileSignature = '';
 
+// Short labels for the value boxes drawn inside the cluster.
+const SHORT = {
+  economyNow: 'Economy now', fuelNow: 'Fuel use', trip1: 'Trip 1', trip1Economy: 'Trip 1 avg', trip1Fuel: 'Trip 1 fuel',
+  trip2: 'Trip 2', trip2Economy: 'Trip 2 avg', trip2Fuel: 'Trip 2 fuel', fuelLeft: 'Fuel left', odometer: 'Odo',
+  coolant: 'Coolant', throttle: 'Throttle', frontBrake: 'Front brake', rearBrake: 'Rear brake', rideMode: 'Mode',
+  traction: 'TC', quickshifter: 'Shifter', abs: 'ABS', topSpeed: 'Top speed', autoTrip: 'Auto trip',
+  autoEconomy: 'Auto avg', range: 'Range', lean: 'Lean'
+};
+const widgetText = (w, v) => (v === undefined || v === null ? '--' : typeof v === 'number'
+  ? v.toLocaleString(undefined, { minimumFractionDigits: w.digits ?? 0, maximumFractionDigits: w.digits ?? 0 }) : String(v));
+// The first values go into the cluster's own boxes (designs that have them); the rest become tiles under it, as many as
+// fit at a readable size.
+const rowTiles = () => tiles.slice(slotCount, slotCount + tileCapacity);
+
 function buildTiles() {
-  tileSignature = tiles.join();
-  $('tiles').replaceChildren(...tiles.map(key => {
+  tileSignature = `${tiles.join()}|${slotCount}|${tileCapacity}`;
+  const shown = rowTiles();
+  $('tiles').dataset.count = shown.length;
+  $('tiles').replaceChildren(...shown.map(key => {
     const w = WIDGETS[key];
     const tile = document.createElement(w.trips ? 'button' : 'div');
     tile.className = `tile${w.trips ? ' link' : ''}`;
     if (w.trips) { tile.type = 'button'; tile.title = 'Open trip details'; }
     const label = document.createElement('span'); label.className = 'tile-label';
     label.innerHTML = icon(typeof w.icon === 'string' ? w.icon : 'motorcycle');
-    label.append(w.label);
+    const name = document.createElement('span'); name.textContent = w.label;
+    label.append(name);
     const value = document.createElement('span'); value.className = 'tile-value';
     const figure = document.createElement('b');
     value.append(figure);
@@ -742,12 +824,40 @@ function buildTiles() {
   }));
 }
 
+function renderSlots(tel, slots) {
+  slots.forEach((g, i) => {
+    const key = tiles[i], w = WIDGETS[key];
+    g.toggleAttribute('hidden', !w);
+    if (!w) return;
+    const v = w.get(tel), empty = v === undefined || v === null, txt = widgetText(w, v);
+    if (g.dataset.key !== key) {
+      g.dataset.key = key;
+      const lbl = g.querySelector('.slot-lbl'), max = Number(g.dataset.w) * 0.94; // leave room for the trip arrow
+      lbl.textContent = SHORT[key] ?? w.label;
+      lbl.removeAttribute('textLength');
+      if (max && lbl.getComputedTextLength() > max) { lbl.setAttribute('lengthAdjust', 'spacingAndGlyphs'); lbl.setAttribute('textLength', max); }
+      g.querySelector('.u').textContent = w.unit ?? '';
+      g.classList.toggle('link', !!w.trips);
+      g.dataset.shown = '';
+    }
+    g.classList.toggle('alert', !empty && !!w.alert?.(v));
+    if (g.dataset.shown === txt) return;
+    g.dataset.shown = txt;
+    const val = g.querySelector('.slot-val'), max = Number(g.dataset.w);
+    g.querySelector('.v').textContent = txt;
+    // A long figure squeezes to the box rather than spilling out of it. Measured only when the text changes.
+    val.removeAttribute('textLength');
+    if (max && val.getComputedTextLength() > max) { val.setAttribute('lengthAdjust', 'spacingAndGlyphs'); val.setAttribute('textLength', max); }
+  });
+}
+
 function renderTiles(tel) {
-  if (tiles.join() !== tileSignature) buildTiles();
+  if (`${tiles.join()}|${slotCount}|${tileCapacity}` !== tileSignature) buildTiles();
+  const shown = rowTiles();
   [...$('tiles').children].forEach((tile, i) => {
-    const w = WIDGETS[tiles[i]], v = w.get(tel);
+    const w = WIDGETS[shown[i]], v = w.get(tel);
     const empty = v === undefined || v === null;
-    tile.querySelector('b').textContent = empty ? '--' : typeof v === 'number' ? v.toLocaleString(undefined, { minimumFractionDigits: w.digits ?? 0, maximumFractionDigits: w.digits ?? 0 }) : v;
+    tile.querySelector('b').textContent = widgetText(w, v);
     tile.classList.toggle('alert', !empty && !!w.alert?.(v));
     if (typeof w.icon === 'function') tile.querySelector('use').setAttribute('href', iconRef(w.icon(v)));
     if (w.bar) tile.querySelector('.tile-bar').style.setProperty('--v', empty ? 0 : Math.max(0, Math.min(1, w.bar(v) / 100)));
@@ -1302,11 +1412,29 @@ function buildMap() {
 
 const formatLive = v => v === undefined || v === null ? '--' : typeof v === 'boolean' ? (v ? '1' : '0') : typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 1 }) : v;
 let signalSignature = '';
+const swatches = (name, current) => PALETTES.map(p => `<label class="swatch" data-palette="${p.id}"><input type="radio" name="${name}" value="${p.id}"${current === p.id ? ' checked' : ''}><span class="dot"></span>${p.name}</label>`).join('');
 function renderPalettePicker() {
   $('palette-picker').innerHTML = Object.keys(PALETTE_DEFAULT).map(mode => `<fieldset class="palette-row">
     <legend>${icon(RIDE_MODE_ICONS[mode])}${mode}</legend>
-    ${PALETTES.map(p => `<label class="swatch" data-palette="${p.id}"><input type="radio" name="palette-${mode}" value="${p.id}"${palettes[mode] === p.id ? ' checked' : ''}><span class="dot"></span>${p.name}</label>`).join('')}
+    <label class="design-select">Design <select name="design-${mode}">${DESIGNS.map(d => `<option value="${d.id}"${designOf(mode) === d.id ? ' selected' : ''}>${d.name}</option>`).join('')}</select></label>
+    ${swatches(`palette-${mode}`, palettes[mode])}
   </fieldset>`).join('');
+}
+// The Customise dialog on the Ride screen: the design and colours of the ride mode the bike is in, then the values.
+function fillLookPicker() {
+  const mode = lookMode();
+  $('look-title').textContent = `Design for ${mode} mode`;
+  $('design-picker').innerHTML = DESIGNS.map(d => `<label class="design-card" data-palette="${palettes[mode]}">
+    <input type="radio" name="look-design" value="${d.id}"${designOf(mode) === d.id ? ' checked' : ''}>
+    <svg viewBox="0 0 96 54" aria-hidden="true">${DESIGN_THUMBS[d.id] ?? ''}</svg>
+    <b>${d.name}${DESIGN_DEFAULT[mode] === d.id ? ' <small>default</small>' : ''}</b><span>${d.note}</span></label>`).join('');
+  $('palette-picker-mode').innerHTML = swatches('look-palette', palettes[mode]);
+}
+function setLook(mode, { design, palette }) {
+  if (design) { designs[mode] = design; save(keys.design, designs); }
+  if (palette) { palettes[mode] = palette; save(keys.palette, palettes); }
+  applyLook();
+  renderPalettePicker();
 }
 
 function fillShiftForm() {
@@ -1500,13 +1628,20 @@ $('theme').addEventListener('click', () => {
   save(keys.theme, next);
 });
 $('tiles').addEventListener('click', e => { if (e.target.closest('.tile.link')) setView('trips'); });
+$('view-ride').querySelector('.stage').addEventListener('click', e => { if (e.target.closest('.slot.link')) setView('trips'); });
 $('open-trips').addEventListener('click', () => setView('trips'));
 $('state-action').addEventListener('click', toggleConnection);
 document.addEventListener('pointerdown', showKeys);
 document.querySelector('.keys').addEventListener('focusin', showKeys);
 $('state-dismiss').addEventListener('click', () => { dismissedScreen = shownScreen; });
 $('trips-back').addEventListener('click', () => setView('ride'));
-$('edit-tiles').addEventListener('click', () => { fillTileSlots(); $('tiles-dialog').showModal(); });
+$('edit-tiles').addEventListener('click', () => { fillLookPicker(); fillTileSlots(); $('tiles-dialog').showModal(); });
+$('tiles-dialog').addEventListener('change', e => {
+  if (e.target.name === 'look-design') setLook(lookMode(), { design: e.target.value });
+  else if (e.target.name === 'look-palette') setLook(lookMode(), { palette: e.target.value });
+  else return;
+  fillLookPicker();
+});
 $('tiles-add').addEventListener('click', () => {
   tiles.push(Object.keys(WIDGETS).find(k => !tiles.includes(k)) ?? 'odometer');
   saveTiles(); fillTileSlots();
@@ -1674,16 +1809,17 @@ $('shift-form').addEventListener('submit', e => {
   notice(shift.on ? `Shift light saved: orange frame from ${stage1.toLocaleString()} rpm, full orange screen from ${stage2.toLocaleString()} rpm.` : 'Shift light switched off.');
 });
 $('palette-picker').addEventListener('change', e => {
-  palettes[e.target.name.replace('palette-', '')] = e.target.value;
-  save(keys.palette, palettes);
-  applyPalette();
+  const [kind, mode] = e.target.name.split('-');
+  setLook(mode, kind === 'design' ? { design: e.target.value } : { palette: e.target.value });
 });
 $('palette-default').addEventListener('click', () => {
   palettes = { ...PALETTE_DEFAULT };
+  designs = { ...DESIGN_DEFAULT };
   save(keys.palette, palettes);
+  save(keys.design, designs);
   renderPalettePicker();
-  applyPalette();
-  notice('Cluster colours set back to the defaults: Street orange, Rain blue, Offroad yellow.');
+  applyLook();
+  notice('Cluster designs and colours set back to the defaults: Street Sweep in orange, Rain Calm in blue, Offroad Rally in yellow.');
 });
 $('shift-test').addEventListener('click', () => {
   shiftTestUntil = performance.now() + SHIFT_TEST_MS;
@@ -1783,10 +1919,13 @@ $('signal-form').addEventListener('submit', e => {
 
 applyTheme(load(keys.theme, null) ?? 'dark');
 buildGauges();
-document.querySelectorAll('.wide-svg').forEach(svg => new ResizeObserver(fitScreens).observe(svg));
+// Refit when the cluster changes size (rotation, window resize, the tiles row growing or shrinking).
+const clusterResize = new ResizeObserver(() => requestAnimationFrame(fitScreens));
+clusterResize.observe($('view-ride').querySelector('.stage'));
+clusterResize.observe($('tiles-row'));
 fillShiftForm();
 renderPalettePicker();
-applyPalette();
+applyLook();
 renderClock();
 buildMap();
 fillTargets();

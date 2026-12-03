@@ -176,11 +176,18 @@ main { grid-row: 3; overflow: auto; min-height: 0; overscroll-behavior: contain;
   padding: clamp(10px, 2vh, 20px) var(--gutter) clamp(8px, 1.5vh, 16px);
 }
 .stage { grid-area: stage; display: grid; min-height: 0; }
-/* One layout per ride mode. Street is also the layout before the bike reports a mode. */
+/* One layout per design; each ride mode picks its design (Settings, or Customise on the Ride screen). Sweep shows
+   until the script has chosen one. */
 .layout { display: none; min-height: 0; }
-.cluster:not([data-mode="Rain"]):not([data-mode="Offroad"]) .layout-street,
-.cluster[data-mode="Rain"] .layout-rain,
-.cluster[data-mode="Offroad"] .layout-offroad { display: grid; }
+.cluster:not([data-design]) .layout-street,
+.cluster[data-design="street"] .layout-street,
+.cluster[data-design="rain"] .layout-rain,
+.cluster[data-design="offroad"] .layout-offroad,
+.cluster[data-design="dial"] .layout-dial,
+.cluster[data-design="minimal"] .layout-minimal,
+.cluster[data-design="race"] .layout-race { display: grid; }
+/* The drawn designs are redrawn to the stage's exact size, so they always fill it, standing up or lying down. */
+.layout-gen { contain: size; }
 @media (prefers-reduced-motion: no-preference) {
   .layout { animation: layout-in .6s cubic-bezier(.16, 1, .3, 1); }
 }
@@ -275,6 +282,69 @@ main { grid-row: 3; overflow: auto; min-height: 0; overscroll-behavior: contain;
 .layout-rain .speed, .layout-rain .gear { font-weight: 300; }
 .layout-rain .gear-ring { fill: none; stroke: var(--accent); stroke-width: 3; }
 
+/* Value boxes inside the drawn designs: the rider's first values, as large as the box allows. */
+.gen-svg .slot.link { cursor: pointer; }
+.gen-svg .slot-card { fill: var(--surface); stroke: var(--rule); stroke-width: 1.5; }
+.gen-svg .slot.link:hover .slot-card, .gen-svg .slot.link:hover .cell, .gen-svg .slot.link:hover .mini-card { stroke: var(--ink-faint); }
+.gen-svg .slot-lbl { fill: var(--ink-soft); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.gen-svg .slot-val { font-weight: 700; }
+.gen-svg .slot-val .u { fill: var(--ink-soft); font-weight: 600; }
+.gen-svg .slot.alert .slot-val { fill: var(--amber); }
+.gen-svg .slot.alert .slot-card, .gen-svg .slot.alert .cell, .gen-svg .slot.alert .mini-card { stroke: var(--amber); stroke-width: 2.5; }
+.gen-svg [data-alert].alert .val, .gen-svg [data-alert].alert .chip-val { fill: var(--amber); }
+.gen-svg [data-alert].alert use { color: var(--amber); }
+
+/* CLASSIC DIAL: a round face with a needle, like an analogue clock. */
+.layout-dial .dial-face { fill: var(--surface); stroke: var(--rule); stroke-width: 2; }
+.layout-dial .dial-track { fill: none; stroke: var(--seg-off); stroke-linecap: butt; }
+.layout-dial .dial-red { fill: none; stroke: var(--accent-dim); }
+.layout-dial .dial-lit { fill: none; stroke: var(--ink); transition: stroke-dasharray .12s linear; }
+.layout-dial .dial-lit.limit { stroke: var(--accent); }
+.layout-dial .tick { stroke: var(--ink); stroke-linecap: round; }
+.layout-dial .tick.minor { stroke: var(--ink-soft); }
+.layout-dial .tick.hot { stroke: var(--accent); }
+.layout-dial .dial-num { font-weight: 700; }
+.layout-dial .dial-num.hot { fill: var(--accent); }
+.layout-dial .needle { fill: var(--accent); transform-box: view-box; transition: transform .12s linear; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
+.layout-dial .hub { fill: var(--raised); stroke: var(--accent); stroke-width: 3; }
+.layout-dial .gear { fill: var(--accent); }
+.layout-dial .gear.neutral { fill: var(--green); }
+
+/* MINIMAL: flat and light, like a phone home-screen widget. System type, thin weights, round corners. */
+.layout-minimal text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+.layout-minimal .speed { font-weight: 200; letter-spacing: -.04em; }
+.layout-minimal .speed .unit-lg { letter-spacing: .02em; }
+.layout-minimal .gear { font-weight: 300; }
+.layout-minimal .val, .layout-minimal .slot-val { font-weight: 500; }
+.layout-minimal .cap, .layout-minimal .slot-lbl, .layout-minimal .chip-lbl { font-weight: 500; letter-spacing: .02em; text-transform: none; }
+.layout-minimal .mini-card { fill: var(--surface); stroke: none; }
+.layout-minimal .mini-track { fill: var(--seg-off); }
+.layout-minimal .mini-warn { fill: var(--accent-dim); }
+.layout-minimal .mini-fill { fill: var(--accent); }
+.layout-minimal .chip-bg { fill: var(--surface); }
+.layout-minimal .chip-val { font-weight: 600; }
+.layout-minimal .chip.alert .chip-bg { fill: color-mix(in srgb, var(--amber) 18%, transparent); }
+.layout-minimal .mode-name { fill: var(--accent); font-style: normal; font-stretch: normal; font-weight: 600; text-transform: none; letter-spacing: 0; }
+.layout-minimal .chip use { color: var(--accent); }
+
+/* RACE: shift lights, square cells and a monospaced read-out, like a race car's dash. */
+.layout-race text { font-family: ui-monospace, 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace; }
+.layout-race .cell { fill: var(--surface); stroke: var(--ink-faint); stroke-width: 1.5; }
+.layout-race .cell-lbl { fill: var(--ink-soft); font-weight: 700; letter-spacing: .1em; }
+.layout-race .race-val, .layout-race .slot-val { font-weight: 700; letter-spacing: -.03em; }
+.layout-race .race-gear { fill: var(--accent); font-weight: 800; }
+.layout-race .race-gear.neutral { fill: var(--green); }
+.layout-race .slot-lbl { letter-spacing: .1em; }
+.layout-race .mode-name { font-style: normal; font-stretch: normal; }
+.layout-race .led { fill: var(--seg-off); transition: fill .06s; }
+.layout-race .led.g.on { fill: #22c55e; }
+.layout-race .led.y.on { fill: #facc15; }
+.layout-race .led.r.on { fill: #ef4444; }
+.layout-race .led.b.on { fill: #3b82f6; }
+.layout-race .leds.limit .led { fill: #3b82f6; animation: led-flash .16s steps(1) infinite alternate; }
+@keyframes led-flash { to { fill: var(--seg-off); } }
+@media (prefers-reduced-motion: reduce) { .layout-race .leds.limit .led { animation: none; } }
+
 .tiles-row {
   grid-area: tiles; position: relative;
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
@@ -295,15 +365,28 @@ main { grid-row: 3; overflow: auto; min-height: 0; overscroll-behavior: contain;
   content: ''; position: absolute; top: .75rem; right: .7rem; width: .45rem; height: .45rem;
   border-top: 2px solid var(--accent); border-right: 2px solid var(--accent); transform: rotate(45deg);
 }
-.tile-label { display: flex; align-items: center; gap: .45em; font-size: .85rem; color: var(--ink-soft); padding-right: 1rem; }
+.tile { container-type: inline-size; }
+.tile-label { display: flex; align-items: center; gap: .45em; min-width: 0; font-size: clamp(.8rem, 7.5cqi, 1.05rem); font-weight: 600; color: var(--ink-soft); padding-right: 1rem; }
+.tile-label span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-label .i { width: 1.35em; height: 1.35em; color: var(--ink); }
 .tile.alert .tile-label .i { color: var(--amber); }
-.tile-value small { font-size: .9rem; }
-.tile-value b { font: 700 clamp(1.8rem, 4.6vh, 2.7rem)/1 var(--figure); font-variant-numeric: tabular-nums; }
+.tile-value { display: flex; align-items: baseline; gap: .25em; min-width: 0; white-space: nowrap; }
+.tile-value small { font-size: clamp(.8rem, 8cqi, 1.15rem); font-weight: 600; color: var(--ink-soft); }
+/* Figures grow with the tile's width (fewer tiles, bigger figures) up to the height the screen can give them. */
+.tile-value b { font: 700 clamp(1.6rem, 21cqi, var(--tile-max, 3rem))/1 var(--figure); font-variant-numeric: tabular-nums; }
 .tile-bar { position: absolute; left: 0; bottom: 0; height: 4px; width: 100%; background: var(--ink); transform: scaleX(var(--v, 0)); transform-origin: left; }
 .tile.alert b { color: var(--amber); }
 .tile.alert .tile-bar { background: var(--amber); }
 .tiles-actions { display: grid; gap: 8px; align-content: stretch; }
+/* Every value sits in the design's own boxes: only the two buttons are left, in a slim row. */
+.tiles-row.bare { grid-template-columns: minmax(0, 1fr); border-top: 0; padding-top: 0; }
+.tiles-row.bare .tiles { display: none; }
+.tiles-row.bare .tiles-actions { grid-template-columns: none; grid-auto-flow: column; justify-content: end; }
+.tiles-row.bare .tiles-actions .key { min-height: 0; padding: .25em .7em; font-size: .8rem; }
+/* A fixed drawing that cannot use the height (a tall window) keeps its shape; the tiles take the rest and grow. */
+.cluster.roomy { grid-template-rows: auto minmax(0, 1fr); --tile-max: 4.5rem; }
+.cluster.roomy .tiles-row { align-items: stretch; }
+.cluster.roomy .tiles { grid-auto-rows: minmax(0, 1fr); }
 .tiles-actions .key, .trip-card .key, .key.back { background: transparent; color: var(--ink-soft); border-color: var(--ink-faint); box-shadow: none; }
 
 /* Shift light, like the KTM. Stage 1: a thick orange frame round the screen, seen out of the corner of the eye.
@@ -346,10 +429,38 @@ body.shift-2 .alert-item { color: #ff6a00; }
 :root[data-theme="light"] [data-palette="teal"] { --accent: #0b8a80; --accent-dim: #cdeeea; }
 :root[data-theme="light"] [data-palette="violet"] { --accent: #6a3fd1; --accent-dim: #e6dcfb; }
 :root[data-theme="light"] [data-palette="white"] { --accent: #04070a; --accent-dim: #c9d0d4; }
-.cluster[data-mode="Rain"] { background-image: repeating-linear-gradient(104deg, transparent 0 34px, color-mix(in srgb, var(--accent) 5%, transparent) 34px 35px); }
-.cluster[data-mode="Rain"] .tile { background: transparent; border-color: transparent; border-top-color: var(--rule); border-radius: 0; }
+.cluster[data-design="rain"] { background-image: repeating-linear-gradient(104deg, transparent 0 34px, color-mix(in srgb, var(--accent) 5%, transparent) 34px 35px); }
+.cluster[data-design="rain"] .tile { background: transparent; border-color: transparent; border-top-color: var(--rule); border-radius: 0; }
 
 .palette-picker { display: grid; gap: 1.1rem; margin-bottom: .8rem; }
+.design-select { flex: 1 0 100%; display: flex; align-items: center; gap: .6rem; font-weight: 600; color: var(--ink-soft); }
+.design-select select { flex: 0 1 260px; }
+.look-dialog { width: min(760px, calc(100vw - 24px)); }
+.look-dialog h3 { margin: .2rem 0 0; font: 700 1rem/1.2 var(--figure); text-transform: uppercase; letter-spacing: .06em; }
+.design-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .5rem; }
+.design-card {
+  position: relative; display: grid; align-content: start; gap: .3rem; padding: .5rem; cursor: pointer;
+  border: 1.5px solid var(--ink-faint); border-radius: 8px; color: var(--ink);
+  transition: border-color .15s, background-color .15s;
+}
+.design-card input { position: absolute; opacity: 0; pointer-events: none; }
+.design-card svg { width: 100%; aspect-ratio: 96 / 54; background: var(--ground); border-radius: 4px; }
+.design-card b { font: 700 1rem/1.15 var(--figure); }
+.design-card b small { font-size: .75em; font-weight: 600; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .06em; margin-left: .3em; }
+.design-card > span { font-size: .8rem; line-height: 1.3; color: var(--ink-soft); }
+.design-card:hover { border-color: var(--ink-soft); }
+.design-card:has(input:checked) { border-color: var(--accent); background: var(--accent-dim); }
+.design-card:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.design-card .t-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }
+.design-card .t-big { fill: var(--ink); font: 800 22px/1 var(--figure); }
+.design-card .t-big[font-size] { font-size: 18px; }
+.design-card .t-it { font-style: italic; }
+.design-card .t-thin { font-weight: 300; }
+.design-card .t-box { fill: none; stroke: var(--ink-soft); stroke-width: 1.4; }
+.design-card .t-bars rect { fill: var(--accent); }
+.design-card .t-needle { stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }
+.design-card .t-fill { fill: var(--accent); }
+.design-card .t-ledg { fill: #22c55e; } .design-card .t-ledy { fill: #facc15; } .design-card .t-ledr { fill: #ef4444; }
 .palette-row { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; min-width: 0; }
 .palette-row legend { display: flex; align-items: center; gap: .45em; padding: 0; margin-bottom: .5rem; font: 700 1.05rem/1 var(--figure); text-transform: uppercase; letter-spacing: .06em; color: var(--ink); }
 .palette-row legend .i { width: 1.3em; height: 1.3em; }
@@ -375,7 +486,8 @@ body.shift-2 .alert-item { color: #ff6a00; }
 @keyframes splash { 0% { opacity: 0; transform: scale(.97); } 12% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; } }
 
 .cluster-alert {
-  position: absolute; inset: clamp(8px, 1.6vh, 16px) 0 0; z-index: 2;
+  position: absolute; left: var(--gutter); right: var(--gutter); bottom: clamp(8px, 1.5vh, 16px); z-index: 2;
+  height: clamp(64px, 15vh, 120px);
   display: flex; gap: 8px;
 }
 .alert-item {
@@ -589,9 +701,13 @@ dialog form { display: grid; gap: .9rem; }
 
 /* Portrait phone on the handlebars --------------------------------------------- */
 @media (max-width: 760px) {
-  .cluster { grid-template-rows: auto auto; align-content: start; }
+  /* Standing up, a fixed drawing scales to fit above the tiles; when that leaves height over (see fitStage, "roomy")
+     the tiles grow into it. A drawn design is redrawn for the whole height instead. */
+  .layout { contain: size; }
   .wide-svg { display: none; }
-  .tall-svg { display: block; height: auto; }
+  .tall-svg { display: block; }
+  .cluster.roomy .tiles-row { grid-template-rows: minmax(0, 1fr) auto; }
+  .cluster:not(.drawn) .tile { min-height: 62px; }
   .state-facts { grid-template-columns: 1fr 1fr; }
   .tiles-row { grid-template-columns: minmax(0, 1fr); }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -661,9 +777,11 @@ dialog form { display: grid; gap: .9rem; }
   .tiles { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; } /* always one row */
   .tile { min-height: 0; padding: .3rem .6rem .45rem; gap: .1rem; }
   .tile.link::after { top: .55rem; }
-  .tile-label { font-size: .72rem; }
-  .tile-value b { font-size: 1.45rem; }
-  .tile-value small { font-size: .7rem; }
+  .tile-label { font-size: clamp(.74rem, 7cqi, .9rem); }
+  .tile-value small { font-size: clamp(.74rem, 7cqi, .95rem); }
+  .cluster { --tile-max: 2.4rem; }
+  .cluster.roomy { --tile-max: 3.4rem; }
+  .cluster-alert { left: 12px; right: max(12px, env(safe-area-inset-right)); bottom: 6px; height: clamp(56px, 16vh, 76px); }
   .tiles-actions { grid-template-columns: none; gap: 6px; }
   .tiles-actions .key { min-height: 0; padding: .2em .55em; font-size: 0; } /* icon only; the text stays as the button's name */
   .tiles-actions .key .i { width: 1.25rem; height: 1.25rem; }

@@ -85,6 +85,23 @@ Web Bluetooth needs Chrome or Edge (Android, Windows, macOS, Linux) and a secure
 
 The phone keeps its screen awake while connected (Screen Wake Lock), and reconnects by itself if the reader drops out of range or reboots.
 
+## Ride screen designs
+
+Each ride mode has its own **design** (the graphics) and **colours**. Change them on the Ride screen with **Customise**, which applies to the mode the bike is in, or for every mode under **Signals → Cluster designs and colours**.
+
+| Design | Look | Default for |
+| --- | --- | --- |
+| Sweep | A glowing rev line that climbs and bends, italic speed | Street |
+| Calm | Hairline rev bars, light figures, a ring round the gear | Rain |
+| Rally | Straight rev bar, big boxed gear, fuel and coolant at the edges | Offroad |
+| Classic dial | Round rev counter with a needle, speed inside, values beside it | |
+| Minimal | Flat and light: thin rev bar, huge speed, rounded value cards | |
+| Race | Shift lights across the top, boxed gear, data cells | |
+
+Classic dial, Minimal and Race are drawn in `web/designs.mjs` to the exact size of the screen, so they fill a wide phone, a tall phone or a laptop without empty bands. They show your first four values inside the cluster. Sweep, Calm and Rally keep their proportions; when that leaves height over, the value tiles below them grow into it.
+
+Values that do not fit inside the cluster become tiles underneath. Only as many tiles show as fit at a readable size (about 125 px each lying down, two by two standing up), and their figures grow with the tile.
+
 ## Trips and the trip log
 
 The **Trips** screen (behind Ride) shows three trips side by side. Each card shows distance, average economy, fuel used, riding time and average speed. Tap a card for the full details and the route map.
