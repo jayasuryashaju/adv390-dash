@@ -303,3 +303,19 @@ test('sanitizeCalibration resets corrupted speedScale values causing thousand-km
   assert.equal(ok.speedScale, 0.0625);
   assert.equal(ok.speedCalibrated, true);
 });
+
+test('Trip heals stale inflated wheelKm and never reports 300+ km/L on startup', () => {
+  const stale = new Trip({ odoStart: 2143, odo: 2143, fuelL: 0.006, measuredKm: 0, wheelKm: 2.4, runS: 20 });
+  assert.equal(stale.wheelKm, 0);
+  assert.equal(stale.stats().economy, null);
+
+  const staleNoOdo = new Trip({ odoStart: null, odo: null, fuelL: 0.006, measuredKm: 0, wheelKm: 2.4, runS: 20 });
+  assert.equal(staleNoOdo.wheelKm, 0);
+  assert.equal(staleNoOdo.stats().economy, null);
+
+  const coast = new Trip({ odoStart: 2143, odo: 2143.8, fuelL: 0.005, measuredKm: 0.8, wheelKm: 0.8, runS: 30 });
+  assert.equal(coast.stats().economy, 99.9);
+
+  const tinySample = new Trip({ odoStart: 2143, odo: 2143.3, fuelL: 0.003, measuredKm: 0.3, wheelKm: 0.3, runS: 10 });
+  assert.equal(tinySample.stats().economy, null);
+});

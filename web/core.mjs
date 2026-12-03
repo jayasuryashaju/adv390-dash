@@ -377,6 +377,13 @@ const odometerOf = d => ((d[0] << 16) | (d[1] << 8) | d[2]) / 10;
 export class Trip {
   constructor(saved = {}) {
     Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, saved);
+    // Recover from stale high wheelKm saved by earlier uncalibrated/mis-decoded speed bugs.
+    const odoDist = this.odo !== null && this.odoStart !== null ? Math.max(0, this.odo - this.odoStart) : null;
+    if (odoDist !== null && this.wheelKm > Math.max(0.5, odoDist + 0.5)) {
+      this.wheelKm = odoDist;
+    } else if (odoDist === null && this.measuredKm < 0.3 && this.fuelL < 0.02 && this.wheelKm > 1) {
+      this.wheelKm = 0;
+    }
     this.lastFuelUs = null;  // Device clock; meaningless across sessions, never saved.
     this.lastWheelUs = null; // Device clock; meaningless across sessions, never saved.
   }
@@ -394,7 +401,7 @@ export class Trip {
       } else if (f.id === 0x12d && speedScale) {
         const spd = u12Lo(f.data, 1) * speedScale;
         const dtH = this.lastWheelUs === null ? 0 : (f.us - this.lastWheelUs) / 3.6e9;
-        if (dtH > 0 && dtH <= 1 / 3600 && spd >= 3) this.wheelKm += spd * dtH;
+        if (dtH > 0 && dtH <= 1 / 3600 && spd >= 3 && spd <= 250) this.wheelKm += spd * dtH;
         this.lastWheelUs = f.us;
       } else if (f.id === 0x55a) {
         const odo = odometerOf(f.data);
@@ -409,10 +416,11 @@ export class Trip {
   reset() { Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }); }
   stats() {
     const ecoKm = this.measuredKm >= 0.3 ? this.measuredKm : (this.wheelKm >= 0.05 ? this.wheelKm : 0);
+    const hasSample = this.fuelL >= 0.0045 && ecoKm > 0 && (this.measuredKm >= 0.2 || this.wheelKm >= 0.05);
     return {
       distance: this.odo === null || this.odoStart === null ? (this.wheelKm > 0 ? this.wheelKm : null) : Math.max(0, this.odo - this.odoStart),
       fuelL: this.fuelL,
-      economy: this.fuelL > 0.002 && ecoKm > 0 && (this.measuredKm >= 0.2 || this.wheelKm >= 0.05) ? ecoKm / this.fuelL : null,
+      economy: hasSample ? Math.min(99.9, ecoKm / this.fuelL) : null,
       rate: this.runS >= 30 ? this.fuelL / (this.runS / 3600) : null,
       runS: this.runS
     };
