@@ -1013,6 +1013,16 @@ async function runSync(manual = false) {
   if (r.pushed || r.pulled) logDirty = true;
   renderSyncState();
   if (manual) notice(r.state === 'ok' ? `Trip log synced: ${r.pushed} sent, ${r.pulled} received.` : `Sync failed: ${r.detail}`);
+  else if (r.state === 'error' && /token/.test(r.detail) && !tokenAsked) askToken();
+}
+// The dashboard and the trip server are one site: the only thing to set up is the server's token, once per phone.
+let tokenAsked = false;
+function askToken() {
+  tokenAsked = true;
+  $('sync-card').open = true;
+  notice(syncSettings.token
+    ? 'The trip server did not accept the saved token. Enter it again under Trip log, Sync and GPS.'
+    : 'Trips are kept on this phone. To keep them on the server as well, enter its token once under Trip log, Sync and GPS.');
 }
 function renderSyncState(busy) {
   const el = $('sync-state');

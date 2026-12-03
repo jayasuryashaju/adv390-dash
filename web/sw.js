@@ -1,5 +1,5 @@
 // Network first, cache fallback: always fresh when online, still opens offline on the bike.
-const CACHE = 'adv390-v53';
+const CACHE = 'adv390-v54';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.mjs', 'triplog.mjs', 'tripstore.mjs', 'designs.mjs', 'manifest.webmanifest', 'icon.svg', 'bike-rear.png'];
 // The trip server's answers must be live, and map tiles would fill the cache without end: neither is cached.
 const PASS = url => url.pathname.includes('/api/') || url.hostname.endsWith('tile.openstreetmap.org');
