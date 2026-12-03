@@ -374,9 +374,15 @@ export class AutoSpeedCalibrator {
 // A trip: distance from the odometer (exact even across gaps), fuel integrated from 0x540 while frames
 // arrive. Economy uses odometer km once >= 0.3 km, with wheel-speed distance fallback on very short hops.
 const odometerOf = d => ((d[0] << 16) | (d[1] << 8) | d[2]) / 10;
+export const newTripId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+// What the trip log keeps beside the counters: wall-clock times (ms) and the peaks of the ride.
+const TRIP_EXTRAS = () => ({ id: newTripId(), startedAt: null, lastActiveAt: null, movingS: 0, maxSpeed: 0, maxRpm: 0,
+  maxLeanLeft: 0, maxLeanRight: 0, maxCoolant: null });
 export class Trip {
   constructor(saved = {}) {
-    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, saved);
+    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, TRIP_EXTRAS(), saved);
+    this.lastSampleAt = null; // Wall clock of the previous sample(); never saved.
+    this.speedEma = null;
     // Recover from stale high wheelKm saved by earlier uncalibrated/mis-decoded speed bugs.
     const odoDist = this.odo !== null && this.odoStart !== null ? Math.max(0, this.odo - this.odoStart) : null;
     if (odoDist !== null && this.wheelKm > Math.max(0.5, odoDist + 0.5)) {
@@ -413,19 +419,54 @@ export class Trip {
       }
     }
   }
-  reset() { Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }); }
+  // Decoded telemetry, a few times a second, with the wall clock. The trip starts at the first sign of riding
+  // (engine running or wheels turning) and remembers the last one, which is how an auto trip knows it has ended.
+  sample(tel, now = Date.now(), leanCalibrated = true) {
+    const gap = this.lastSampleAt === null ? 0 : (now - this.lastSampleAt) / 1000;
+    const dt = gap > 0 && gap <= 2 ? gap : 0; // a longer gap is a disconnection, not riding time
+    this.lastSampleAt = now;
+    if (tel.rpm === undefined && tel.speed === undefined) return;
+    const speed = tel.speed ?? 0;
+    this.speedEma = this.speedEma === null || speed <= 0.05 ? speed : this.speedEma + (speed - this.speedEma) * 0.3;
+    if ((tel.rpm ?? 0) > 0 || speed >= 3) { this.startedAt ??= now; this.lastActiveAt = now; }
+    if (this.startedAt === null) return;
+    if (speed >= 3) this.movingS += dt;
+    if (this.speedEma <= 250) this.maxSpeed = Math.max(this.maxSpeed, this.speedEma);
+    if (tel.rpm) this.maxRpm = Math.max(this.maxRpm, tel.rpm);
+    if (leanCalibrated && Number.isFinite(tel.lean) && Math.abs(tel.lean) <= 65) {
+      if (tel.lean < 0) this.maxLeanLeft = Math.max(this.maxLeanLeft, -tel.lean);
+      else this.maxLeanRight = Math.max(this.maxLeanRight, tel.lean);
+    }
+    if (Number.isFinite(tel.coolant)) this.maxCoolant = Math.max(this.maxCoolant ?? -Infinity, tel.coolant);
+  }
+  reset() {
+    Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, TRIP_EXTRAS());
+    this.speedEma = null;
+  }
   stats() {
     const ecoKm = this.measuredKm >= 0.3 ? this.measuredKm : (this.wheelKm >= 0.05 ? this.wheelKm : 0);
     const hasSample = this.fuelL >= 0.0045 && ecoKm > 0 && (this.measuredKm >= 0.2 || this.wheelKm >= 0.05);
+    const distance = this.odo === null || this.odoStart === null ? (this.wheelKm > 0 ? this.wheelKm : null) : Math.max(0, this.odo - this.odoStart);
+    const economy = hasSample ? Math.min(99.9, ecoKm / this.fuelL) : null;
     return {
-      distance: this.odo === null || this.odoStart === null ? (this.wheelKm > 0 ? this.wheelKm : null) : Math.max(0, this.odo - this.odoStart),
+      distance,
       fuelL: this.fuelL,
-      economy: hasSample ? Math.min(99.9, ecoKm / this.fuelL) : null,
+      economy,
+      per100: economy ? 100 / economy : null,
       rate: this.runS >= 30 ? this.fuelL / (this.runS / 3600) : null,
-      runS: this.runS
+      runS: this.runS,
+      movingS: this.movingS,
+      // Average speed while the wheels turn; engine-time average when the moving clock has too little to go on.
+      avgSpeed: distance && this.movingS >= 60 ? distance / (this.movingS / 3600) : distance && this.runS >= 60 ? distance / (this.runS / 3600) : null,
+      maxSpeed: this.maxSpeed, maxRpm: this.maxRpm, maxLeanLeft: this.maxLeanLeft, maxLeanRight: this.maxLeanRight, maxCoolant: this.maxCoolant,
+      startedAt: this.startedAt, lastActiveAt: this.lastActiveAt, odoStart: this.odoStart, odoEnd: this.odo
     };
   }
-  toJSON() { return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, wheelKm: this.wheelKm, runS: this.runS }; }
+  toJSON() {
+    return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, wheelKm: this.wheelKm, runS: this.runS,
+      id: this.id, startedAt: this.startedAt, lastActiveAt: this.lastActiveAt, movingS: this.movingS, maxSpeed: this.maxSpeed,
+      maxRpm: this.maxRpm, maxLeanLeft: this.maxLeanLeft, maxLeanRight: this.maxLeanRight, maxCoolant: this.maxCoolant };
+  }
 }
 
 export class RearBrake {

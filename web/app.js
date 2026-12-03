@@ -1,12 +1,15 @@
 import { Trip, AutoSpeedCalibrator, RearBrake, BLE, commands, crc32, otaCommands, createClock, parseFramePacket, encodeFramePacket, hex, idLabel, frameKey, CaptureStore,
   decodeSignal, validateSignal, toCsv, KTM_MAP, DEFAULT_CALIBRATION, sanitizeCalibration, decodeKtm, IdHunter, maskLabel, demoFrames } from './core.mjs';
+import { TRIP_KINDS, AUTO_TRIP_GAP_MS, autoTripEnded, worthLogging, tripRecord, acceptFix, routePath, toGpx } from './triplog.mjs';
+import { TripStore, TripSync } from './tripstore.mjs';
 
 const $ = id => document.getElementById(id);
 const demo = new URLSearchParams(location.search).has('demo');
 
 // Demo data must never touch the real bike's trips, calibration or saved signals.
 const scope = demo ? '-demo' : '';
-const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}` };
+const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
+  autoTrip: `adv390-autotrip-v1${scope}`, sync: 'adv390-sync-v1', gps: 'adv390-gps-v1' };
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { notice('Browser storage is unavailable; settings last until you close this page.'); } };
 
@@ -23,13 +26,15 @@ let calibration = sanitizeCalibration(load(keys.calibration, {}));
 if (demo) calibration.leanCalibrated = true; // generated lean is already in degrees
 const autoSpeed = new AutoSpeedCalibrator(load(keys.autoSpeed, {}));
 const trips = [0, 1].map(i => new Trip(load(keys.trips, [])[i] ?? {}));
+// The auto trip exists only while riding: it starts when the engine runs and is filed in the log once the bike has
+// been still for AUTO_TRIP_GAP_MS. Null in between.
+let autoTrip = (saved => (saved ? new Trip(saved) : null))(load(keys.autoTrip, null));
 let status = null, previousStatus = null, bootId = null, rate = 0;
 let link = 'idle'; // idle | connecting | connected | reconnecting
 let paused = false, frozenRows = null, view = 'ride';
-let lastDeviceUs = 0, lastPacketAt = 0, lastAutoCalSave = 0;
+let lastDeviceUs = 0, lastPacketAt = 0, lastAutoCalSave = 0, lastTripSample = 0;
 let engineRunning = false, keysTimer = 0;
 let lastStartPressAt = -Infinity; // The bus stays up while cranking; 0x120 D3 bit 0x10 shows the start button.
-const session = { speed: 0, rpm: 0, lean: 0 };
 
 function notice(text) {
   $('notice').hidden = !text;
@@ -266,6 +271,7 @@ const handlers = {
     $('connect-text').textContent = next === 'idle' ? (demo ? 'Start demo' : 'Connect') : 'Disconnect';
     if (next === 'connected') keepAwake();
     syncControls();
+    syncGps();
   },
   packet(bytes) {
     let frames;
@@ -290,6 +296,9 @@ const handlers = {
       if (firstLock) notice(`Speed auto-calibrated from odometer (scale ${nextScale.toPrecision(4)}).`);
     }
     trips.forEach(trip => trip.observe(frames, calibration.fuelScale, calibration.speedScale));
+    autoTrip?.observe(frames, calibration.fuelScale, calibration.speedScale);
+    const now = Date.now();
+    if (now - lastTripSample >= 250) { lastTripSample = now; sampleTrips(now); }
   },
   status(next) {
     if (bootId && next.bootId !== bootId) {
@@ -703,7 +712,10 @@ const WIDGETS = {
   traction: { icon: 't-tc', label: 'Traction control', get: t => t.traction, alert: v => v === 'Off' },
   quickshifter: { icon: 't-qs', label: 'Quickshifter', get: t => t.quickshifter === undefined ? undefined : t.quickshifter ? 'On' : 'Off', alert: v => v === 'Off' },
   abs: { icon: 't-abs', label: 'ABS', get: t => t.absMode, alert: v => v === 'Offroad' },
-  topSpeed: { icon: 'flag-checkered', label: 'Top speed', unit: 'km/h', get: () => session.speed },
+  topSpeed: { icon: 'flag-checkered', label: 'Top speed (this trip)', unit: 'km/h', trips: true, get: () => autoTrip?.maxSpeed },
+  autoTrip: { icon: 'timer', label: 'Auto trip', unit: 'km', digits: 1, trips: true, get: () => autoTrip?.stats().distance },
+  autoEconomy: { icon: 'gas-pump', label: 'Auto trip average', unit: 'km/L', digits: 1, trips: true, get: () => autoTrip?.stats().economy },
+  range: { icon: 'road-horizon', label: 'Range (est.)', unit: 'km', trips: true, get: () => rangeKm() },
   lean: { icon: 'crosshair-simple', label: 'Lean', unit: '°', get: t => t.lean === undefined ? undefined : Math.abs(t.lean) }
 };
 const DEFAULT_TILES = ['economyNow', 'trip1Economy', 'trip1', 'coolant'], MAX_TILES = 8;
@@ -760,22 +772,347 @@ function fillTileSlots() {
 }
 function saveTiles() { save(keys.tiles, tiles); }
 
-// The trip screen sits behind the ride display.
+// ===========================================================================
+// Trips: Auto trip, Trip 1, Trip 2, the trip log, GPS routes and sync
+// ===========================================================================
+let tripStore = null, tripSync = null;
+let lastAuto = null;            // the newest logged auto trip, shown on the Auto card while no trip runs
+let logTrips = [], logDirty = true, logLoading = false, logSignature = '';
+const syncSettings = { url: '', token: '', seq: 0, seqUrl: '', enabled: false, ...load(keys.sync, {}) };
+let gpsOn = load(keys.gps, true);
+
+const fmtNum = (v, digits = 0) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '--'
+  : Number(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+const fmtDuration = s => (!s ? '--' : s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 3600) ? `${Math.floor(s / 3600)} h ` : ''}${Math.floor(s / 60) % 60} min`);
+const fmtTime = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const fmtDay = ms => new Date(ms).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+const fmtSpan = (from, to) => (!from ? '' : `${fmtDay(from)}, ${fmtTime(from)}${to ? `–${sameDay(from, to) ? '' : `${fmtDay(to)}, `}${fmtTime(to)}` : ''}`);
+const liveTrip = key => (key === 'auto' ? autoTrip : trips[Number(key)]);
+const liveKind = key => (key === 'auto' ? 'auto' : key === '0' ? 'trip1' : 'trip2');
+const saveTrips = () => { save(keys.trips, trips); save(keys.autoTrip, autoTrip); };
+
+// Live trips and logged records in one shape (the log record's field names).
+function figures(src) {
+  if (!(src instanceof Trip)) return src;
+  const s = src.stats();
+  return { distanceKm: s.distance, fuelL: s.fuelL, economy: s.economy, per100: s.per100, rateLh: s.rate, runS: s.runS, movingS: s.movingS,
+    avgSpeed: s.avgSpeed, maxSpeed: s.maxSpeed, maxRpm: s.maxRpm, maxLeanLeft: s.maxLeanLeft, maxLeanRight: s.maxLeanRight,
+    maxCoolant: s.maxCoolant, odoStart: s.odoStart, odoEnd: s.odoEnd, startedAt: s.startedAt, endedAt: null };
+}
+const ridingTime = f => (f.movingS >= 1 ? f.movingS : f.runS);
+
+// A few times a second from the packet handler, with decoded telemetry and the wall clock.
+function sampleTrips(now) {
+  const tel = telemetry();
+  if (autoTripEnded(autoTrip, now)) finishAutoTrip();
+  if (!autoTrip && ((tel.rpm ?? 0) > 0 || (tel.speed ?? 0) >= 3)) { autoTrip = new Trip(); saveTrips(); }
+  for (const t of [autoTrip, ...trips]) t?.sample(tel, now, !!calibration.leanCalibrated);
+}
+
+// Files a finished trip (a frozen copy) in the log with its GPS route. Too-short trips are not logged.
+async function fileTrip(trip, kind) {
+  const s = trip.stats();
+  if (!worthLogging(s)) return null;
+  if (!tripStore) { notice('This browser does not allow the trip log (private mode?), so this trip was not saved.'); return null; }
+  const now = Date.now();
+  let route = [];
+  try { if (s.startedAt) route = await tripStore.pointsBetween(s.startedAt - 60000, (s.lastActiveAt ?? now) + 60000); } catch {}
+  const rec = tripRecord(trip, kind, { now, route });
+  await tripStore.putTrip(rec);
+  if (kind === 'auto') lastAuto = rec;
+  logDirty = true;
+  pruneTrack();
+  syncSoon();
+  return rec;
+}
+function finishAutoTrip() {
+  if (!autoTrip) return Promise.resolve(null);
+  const done = autoTrip;
+  autoTrip = null;
+  saveTrips();
+  return fileTrip(done, 'auto');
+}
+function resetTrip(i) {
+  const snapshot = new Trip(trips[i].toJSON());
+  trips[i].reset();
+  saveTrips();
+  return fileTrip(snapshot, i ? 'trip2' : 'trip1');
+}
+// GPS points older than every running trip are already copied into the log.
+function pruneTrack() {
+  const starts = [autoTrip, ...trips].map(t => t?.startedAt).filter(Boolean);
+  tripStore?.prunePoints(Math.min(Date.now(), ...starts) - 120000).catch(() => {});
+}
+
+// --- GPS: recorded while connected and riding, so the route matches the trip -------------------------------
+let gpsWatch = null, lastFix = null, gpsText = '', demoGps = 0, demoPos = null;
+function syncGps() {
+  const want = gpsOn && link === 'connected';
+  if (demo) {
+    if (want && !demoGps) demoGps = setInterval(demoFix, 1000);
+    if (!want && demoGps) { clearInterval(demoGps); demoGps = 0; }
+    gpsText = want ? 'Demo: an invented route is recorded.' : '';
+    return;
+  }
+  if (want && gpsWatch === null && navigator.geolocation) {
+    gpsText = 'Waiting for a GPS fix…';
+    gpsWatch = navigator.geolocation.watchPosition(pos => {
+      const c = pos.coords;
+      recordFix([c.latitude, c.longitude, pos.timestamp || Date.now(), Number.isFinite(c.speed) ? c.speed * 3.6 : null], c.accuracy);
+    }, err => {
+      gpsText = err.code === 1 ? 'Location permission was refused, so routes are not recorded. Allow location for this site to record them.' : `No GPS fix yet (${err.message}).`;
+    }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  } else if (!want && gpsWatch !== null) {
+    navigator.geolocation.clearWatch(gpsWatch);
+    gpsWatch = null;
+  }
+  if (!want) gpsText = !gpsOn ? 'GPS recording is off.' : navigator.geolocation ? 'GPS starts when the reader connects.' : 'This browser has no GPS access.';
+}
+function recordFix(point, accuracy) {
+  if (!demo) gpsText = `GPS fix, accurate to ${Math.round(accuracy ?? 0)} m.`;
+  const riding = autoTrip?.lastActiveAt && Date.now() - autoTrip.lastActiveAt < 60000;
+  if (!riding || !acceptFix(lastFix, point, accuracy)) return;
+  lastFix = point;
+  tripStore?.addPoint(point).catch(() => {});
+}
+// Demo only: an invented route near Mattighofen, Austria, driven by the generated speed and lean.
+function demoFix() {
+  const s = transport.sim;
+  demoPos ??= { lat: 48.1063, lon: 13.1493, heading: 40 };
+  demoPos.heading += 1.5 + s.lean * 0.2;
+  const m = s.speed / 3.6, h = demoPos.heading * Math.PI / 180;
+  demoPos.lat += m * Math.cos(h) / 111320;
+  demoPos.lon += m * Math.sin(h) / (111320 * Math.cos(demoPos.lat * Math.PI / 180));
+  recordFix([demoPos.lat, demoPos.lon, Date.now(), s.speed], 4);
+}
+
+// --- Sync with the trip server -----------------------------------------------------------------------------
+let syncTimer = 0, lastAutoSync = 0;
+function syncSoon(delay = 1500) {
+  if (demo || !tripSync || !(syncSettings.enabled || syncSettings.url)) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => runSync(), delay);
+}
+async function runSync(manual = false) {
+  if (demo) { if (manual) notice('Demo trips stay on this device and are never sent to a server.'); return; }
+  if (!tripSync) return;
+  lastAutoSync = Date.now();
+  renderSyncState('Syncing…');
+  const r = await tripSync.sync();
+  if (r.pushed || r.pulled) logDirty = true;
+  renderSyncState();
+  if (manual) notice(r.state === 'ok' ? `Trip log synced: ${r.pushed} sent, ${r.pulled} received.` : `Sync failed: ${r.detail}`);
+}
+function renderSyncState(busy) {
+  const el = $('sync-state');
+  el.dataset.state = busy ? '' : demo ? '' : tripSync?.state ?? '';
+  el.textContent = busy ?? (demo ? 'Demo: kept on this device only'
+    : !(syncSettings.enabled || syncSettings.url) ? 'Not set up, kept on this device'
+    : tripSync?.state === 'ok' ? `Synced ${fmtTime(tripSync.lastSync)} · ${tripSync.detail}`
+    : tripSync?.state === 'error' ? tripSync.detail : 'Waiting to sync');
+}
+
+// --- Trips screen: the three live trips ------------------------------------------------------------------
 function renderTrips(tel) {
-  $('max-speed').textContent = session.speed;
-  $('max-rpm').textContent = session.rpm.toLocaleString();
-  $('max-lean').textContent = calibration.leanCalibrated ? `${session.lean}°` : '--';
   show('fuel-rate', tel.fuelRate, 2);
   show('fuel-inst', tel.instantEconomy, 1);
+  show('fuel-left', fuelLeft(), 1);
+  show('fuel-range', rangeKm(), 0);
   $('fuel-flag').hidden = !!calibration.fuelCalibrated;
-  trips.forEach((trip, i) => {
-    const s = trip.stats(), box = $(`trip-${i}`);
-    const put = (f, v, digits) => { box.querySelector(`[data-f="${f}"]`).textContent = v === null || v === undefined ? '--' : Number(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }); };
-    put('distance', s.distance, 1); put('economy', s.economy, 1); put('rate', s.rate, 2); put('fuel', s.fuelL, 2);
-    put('per100', s.economy ? 100 / s.economy : null, 2);
-    put('speed', s.runS >= 60 && s.distance ? s.distance / (s.runS / 3600) : null, 0);
-    box.querySelector('[data-f="time"]').textContent = s.runS < 60 ? `${Math.round(s.runS)} s` : `${Math.floor(s.runS / 3600) ? `${Math.floor(s.runS / 3600)} h ` : ''}${Math.floor(s.runS / 60) % 60} min`;
+  for (const card of document.querySelectorAll('.live-trips .trip-card')) {
+    const key = card.dataset.trip, trip = liveTrip(key);
+    const src = trip ?? (key === 'auto' ? lastAuto : null);
+    const f = src ? figures(src) : {};
+    card.toggleAttribute('data-idle', key === 'auto' && !trip);
+    const put = (name, text) => { const el = card.querySelector(`[data-f="${name}"]`); if (el.textContent !== text) el.textContent = text; };
+    put('distance', fmtNum(f.distanceKm, 1));
+    put('economy', fmtNum(f.economy, 1));
+    put('fuel', fmtNum(f.fuelL, 2));
+    put('time', src ? fmtDuration(ridingTime(f)) : '--');
+    put('speed', fmtNum(f.avgSpeed, 0));
+    put('when', key === 'auto'
+      ? (trip ? (f.startedAt ? `Riding since ${fmtTime(f.startedAt)}` : 'Starting…')
+        : lastAuto ? `Last trip ${fmtSpan(lastAuto.startedAt, lastAuto.endedAt)}. A new one starts with the engine.` : 'Starts by itself when the engine runs.')
+      : f.startedAt ? `Since ${fmtSpan(f.startedAt)}` : 'Counts from your next ride.');
+  }
+  $('end-auto').disabled = !autoTrip;
+}
+
+// --- One trip, live or from the log -------------------------------------------------------------------------
+let tripRef = null;             // { live: 'auto' | '0' | '1' } or { id }
+let tripShown = null;           // the logged record, when tripRef.id
+let tripReturn = 'trips', tripRoute = [], tripRouteAt = 0, tripMapNote = '', tripSignature = '', fitRoute = true;
+async function openTrip(ref, from = view) {
+  tripRef = ref;
+  tripReturn = from === 'log' ? 'log' : 'trips';
+  tripShown = null;
+  if (ref.id) {
+    tripShown = await tripStore?.getTrip(ref.id);
+    if (!tripShown || tripShown.deleted) { notice('That trip is no longer in the log.'); return; }
+  }
+  tripRoute = []; tripRouteAt = 0; tripMapNote = ''; tripSignature = ''; fitRoute = true;
+  setView('trip');
+  loadRoute();
+}
+async function loadRoute() {
+  const ref = tripRef;
+  let route = [];
+  tripMapNote = '';
+  if (ref.live) {
+    const t = liveTrip(ref.live);
+    if (t?.startedAt && tripStore) route = await tripStore.pointsBetween(t.startedAt - 60000, Date.now()).catch(() => []);
+  } else if (tripShown.route === null || tripShown.route === undefined) {
+    try { route = tripShown.route = await tripSync.fetchRoute(tripShown.id); } catch { tripMapNote = 'The route is on the trip server, which cannot be reached right now.'; }
+  } else route = tripShown.route;
+  if (ref !== tripRef) return;
+  tripRoute = route;
+  tripRouteAt = Date.now();
+  drawRoute();
+}
+
+function renderTripDetail() {
+  if (!tripRef) { setView('trips'); return; }
+  let src = tripRef.live ? liveTrip(tripRef.live) : tripShown;
+  if (!src && tripRef.live === 'auto') { // the auto trip ended while open: show what was filed
+    if (lastAuto) { tripRef = { id: lastAuto.id }; tripShown = lastAuto; src = lastAuto; } else { setView('trips'); return; }
+  }
+  const f = figures(src), live = !!tripRef.live;
+  const kind = live ? liveKind(tripRef.live) : src.kind;
+  const lean = v => (calibration.leanCalibrated || v ? fmtNum(v, 0) : '--');
+  const rows = [
+    ['Average economy', fmtNum(f.economy, 1), 'km/L'], ['Consumption', fmtNum(f.per100, 2), 'L/100 km'],
+    ['Fuel used', fmtNum(f.fuelL, 2), 'L'], ['Average fuel rate', fmtNum(f.rateLh, 2), 'L/h'],
+    ['Riding time', fmtDuration(f.movingS)], ['Engine time', fmtDuration(f.runS)],
+    ['Average speed', fmtNum(f.avgSpeed, 0), 'km/h'], ['Top speed', fmtNum(f.maxSpeed, 0), 'km/h'],
+    ['Peak revs', f.maxRpm ? fmtNum(f.maxRpm, 0) : '--', 'rpm'], ['Hottest coolant', fmtNum(f.maxCoolant, 0), '°C'],
+    ['Most lean left', lean(f.maxLeanLeft), '°'], ['Most lean right', lean(f.maxLeanRight), '°'],
+    ['Odometer', f.odoStart !== null && f.odoStart !== undefined ? `${fmtNum(f.odoStart, 1)} → ${fmtNum(f.odoEnd, 1)}` : '--', 'km', true]
+  ];
+  const title = TRIP_KINDS[kind] ?? 'Trip';
+  const when = live ? (f.startedAt ? `${fmtSpan(f.startedAt)}, still running` : 'Counts from your next ride') : fmtSpan(f.startedAt, f.endedAt);
+  const signature = JSON.stringify([title, when, fmtNum(f.distanceKm, 1), rows, live]);
+  if (signature !== tripSignature) {
+    tripSignature = signature;
+    $('trip-title').textContent = title;
+    $('trip-live').hidden = !live;
+    $('trip-when').textContent = when;
+    $('trip-distance').textContent = fmtNum(f.distanceKm, 1);
+    $('trip-stats').innerHTML = rows.map(([label, v, unit, wide]) => `<div${wide ? ' class="wide-stat"' : ''}><dt>${label}</dt><dd>${v}${unit && v !== '--' ? `<small>${unit}</small>` : ''}</dd></div>`).join('');
+    $('trip-back-text').textContent = tripReturn === 'log' ? 'Trip log' : 'Trips';
+    $('trip-delete').hidden = live;
+    $('trip-reset').hidden = !live;
+    const reset = $('trip-reset');
+    if (!reset.dataset.armed) { reset.lastChild.textContent = tripRef.live === 'auto' ? 'End trip' : 'Reset'; delete reset.dataset.label; }
+  }
+  $('trip-gpx').disabled = tripRoute.length < 2;
+  if (live && Date.now() - tripRouteAt > 15000) { tripRouteAt = Date.now(); loadRoute(); }
+}
+
+// The route: an outline drawn here at once (works offline), replaced by an OpenStreetMap map when it loads.
+const LEAFLET = { js: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', jsSri: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=',
+  css: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', cssSri: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=' };
+let leafletLoad = null, leafletMap = null, leafletLayer = null;
+function loadLeaflet() {
+  if (window.L?.map) return Promise.resolve(window.L);
+  leafletLoad ??= new Promise((ok, fail) => {
+    const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: LEAFLET.css, integrity: LEAFLET.cssSri, crossOrigin: 'anonymous' });
+    const js = Object.assign(document.createElement('script'), { src: LEAFLET.js, integrity: LEAFLET.jsSri, crossOrigin: 'anonymous' });
+    js.onload = () => (window.L?.map ? ok(window.L) : fail(Error('no map library')));
+    js.onerror = () => { leafletLoad = null; js.remove(); fail(Error('map library unavailable')); };
+    document.head.append(css, js);
   });
+  return leafletLoad;
+}
+function drawRoute() {
+  const route = tripRoute;
+  if (route.length < 2) {
+    $('trip-route').hidden = true;
+    $('trip-map').hidden = true;
+    $('trip-map-note').textContent = tripMapNote || (!gpsOn ? 'No route: GPS recording is off (Trip log, Sync and GPS).'
+      : tripRef?.live ? 'No route yet. GPS points are saved while the reader is connected and the bike is moving.'
+      : 'No route was recorded for this trip.');
+    return;
+  }
+  const d = routePath(route, 600, 400, 18);
+  $('trip-route-path').setAttribute('d', d);
+  const pts = d.match(/-?[\d.]+,-?[\d.]+/g);
+  const at = (el, p) => { const [x, y] = p.split(','); el.setAttribute('cx', x); el.setAttribute('cy', y); };
+  at($('trip-route-start'), pts[0]); at($('trip-route-end'), pts.at(-1));
+  if ($('trip-map').hidden) $('trip-route').hidden = false;
+  const km = route.reduce((sum, p, i) => (i ? sum + Math.hypot((p[0] - route[i - 1][0]) * 111.32, (p[1] - route[i - 1][1]) * 111.32 * Math.cos(p[0] * Math.PI / 180)) : 0), 0);
+  const note = `${route.length.toLocaleString()} GPS points, ${km.toFixed(1)} km by GPS. Green is the start, red the end.`;
+  $('trip-map-note').textContent = note;
+  loadLeaflet().then(L => showLeaflet(L, route)).catch(() => {
+    $('trip-map-note').textContent = `${note} The map needs a connection; this is the outline.`;
+  });
+}
+function showLeaflet(L, route) {
+  if (route !== tripRoute || view !== 'trip') return;
+  $('trip-map').hidden = false;
+  $('trip-route').hidden = true;
+  if (!leafletMap) {
+    leafletMap = L.map('trip-map', { zoomControl: true, attributionControl: true });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(leafletMap);
+    leafletLayer = L.layerGroup().addTo(leafletMap);
+  }
+  leafletLayer.clearLayers();
+  const css = getComputedStyle(document.documentElement), ll = route.map(p => [p[0], p[1]]);
+  L.polyline(ll, { color: css.getPropertyValue('--accent').trim() || '#ff6a00', weight: 5, opacity: 0.9 }).addTo(leafletLayer);
+  L.circleMarker(ll[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#2fd66f', fillOpacity: 1 }).bindTooltip('Start').addTo(leafletLayer);
+  L.circleMarker(ll.at(-1), { radius: 7, color: '#fff', weight: 2, fillColor: '#ff3d30', fillOpacity: 1 }).bindTooltip('End').addTo(leafletLayer);
+  leafletMap.invalidateSize();
+  if (fitRoute) { leafletMap.fitBounds(L.latLngBounds(ll).pad(0.12)); fitRoute = false; }
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// --- Trip log ---------------------------------------------------------------------------------------------
+async function refreshLog() {
+  if (!tripStore || logLoading) return;
+  logLoading = true;
+  try {
+    logTrips = await tripStore.trips();
+    lastAuto = logTrips.find(t => t.kind === 'auto') ?? null;
+    logDirty = false;
+  } finally { logLoading = false; }
+}
+function renderLog() {
+  if (logDirty) refreshLog();
+  renderSyncState(tripSync?.busy ? 'Syncing…' : undefined);
+  if ($('gps-state').textContent !== gpsText) $('gps-state').textContent = gpsText;
+  const filter = $('log-filter').value;
+  const list = logTrips.filter(t => !filter || t.kind === filter);
+  const signature = filter + list.map(t => `${t.id}${t.updatedAt}${t.syncedAt}${t.route?.length}`).join();
+  if (signature === logSignature) return;
+  logSignature = signature;
+  const items = [];
+  let month = '';
+  for (const t of list) {
+    const m = new Date(t.startedAt).toLocaleDateString([], { month: 'long', year: 'numeric' });
+    if (m !== month) { month = m; items.push(`<li class="log-month">${m}</li>`); }
+    const facts = [fmtDuration(ridingTime(t)) + ' riding', t.avgSpeed ? `avg ${fmtNum(t.avgSpeed, 0)} km/h` : '', t.maxSpeed ? `top ${fmtNum(t.maxSpeed, 0)} km/h` : '',
+      t.odoStart !== null ? `odo ${fmtNum(t.odoStart, 0)}–${fmtNum(t.odoEnd, 0)} km` : ''].filter(Boolean).join(' · ');
+    items.push(`<li><button type="button" class="log-item" data-id="${t.id}">
+      <svg class="log-thumb" viewBox="0 0 76 52" aria-hidden="true"><path d="${t.route?.length > 1 ? routePath(t.route, 76, 52, 5) : ''}"/></svg>
+      <span class="log-main"><b><span class="log-kind">${TRIP_KINDS[t.kind] ?? 'Trip'}</span>${fmtSpan(t.startedAt, t.endedAt)}<i class="log-sync"${t.syncedAt === t.updatedAt ? ' data-synced title="On the trip server"' : ' title="Only on this device so far"'}></i></b><span>${facts}</span></span>
+      <span class="log-figs"><span>${fmtNum(t.distanceKm, 1)}<small>km</small></span><span>${fmtNum(t.economy, 1)}<small>km/L</small></span></span>
+    </button></li>`);
+  }
+  $('log-list').innerHTML = items.join('');
+  $('log-empty').hidden = list.length > 0;
+  if (!list.length && logTrips.length) $('log-empty').hidden = false;
+}
+function fillSyncForm() {
+  if (document.activeElement !== $('sync-url')) $('sync-url').value = syncSettings.url;
+  if (document.activeElement !== $('sync-token')) $('sync-token').value = syncSettings.token;
+  $('gps-on').checked = gpsOn;
 }
 
 function renderClock() {
@@ -1073,11 +1410,14 @@ function confirmTap(button, action) {
   button.armTimer = setTimeout(() => { delete button.dataset.armed; text.textContent = button.dataset.label; }, 3000);
 }
 
-const VIEWS = ['ride', 'trips', 'bus', 'find', 'signals'];
+const VIEWS = ['ride', 'trips', 'trip', 'log', 'bus', 'find', 'signals'];
+const BEHIND_RIDE = ['trips', 'trip', 'log']; // screens behind the ride display
 function setView(next) {
+  if (view === 'trip' && next !== 'trip') tripRef = null;
   view = next;
   history.replaceState(null, '', `#${next}`); // A reload, or a saved link, opens the same page.
-  const key = next === 'trips' ? 'ride' : next; // Trips is a screen behind Ride.
+  const key = BEHIND_RIDE.includes(next) ? 'ride' : next;
+  if (next === 'log') { logSignature = ''; logDirty = true; fillSyncForm(); }
   document.querySelectorAll('.view-btn').forEach(b => b.dataset.view === key ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== next;
   render();
@@ -1124,14 +1464,11 @@ function render() {
   smoothEconomy(tel);
   renderLamps(tel);
   syncKeys(); // uses the engine state from the previous frame
-  if (!paused) {
-    session.speed = Math.max(session.speed, Math.round(tel.speed ?? 0));
-    session.rpm = Math.max(session.rpm, tel.rpm ?? 0);
-    if (calibration.leanCalibrated) session.lean = Math.max(session.lean, Math.round(Math.abs(tel.lean ?? 0)));
-  }
   if (view !== 'ride') document.body.classList.remove('shift-1', 'shift-2'); // the shift light only covers the Ride screen
   if (view === 'ride') { renderRide(tel); renderTiles(tel); }
   else if (view === 'trips') renderTrips(tel);
+  else if (view === 'trip') renderTripDetail();
+  else if (view === 'log') renderLog();
   else if (view === 'bus') renderBus();
   else if (view === 'find') renderFind();
   else renderSignals();
@@ -1140,7 +1477,11 @@ function render() {
 let lastFrameAt = 0, lastTripSave = 0;
 function loop(t) {
   if (t - lastFrameAt > 45) { if (!paused || view !== 'bus') render(); lastFrameAt = t; }
-  if (t - lastTripSave > 5000) { save(keys.trips, trips); save(keys.autoSpeed, autoSpeed); lastTripSave = t; renderClock(); }
+  if (t - lastTripSave > 5000) {
+    if (autoTripEnded(autoTrip, Date.now())) finishAutoTrip();
+    saveTrips(); save(keys.autoSpeed, autoSpeed); lastTripSave = t; renderClock();
+    if (Date.now() - lastAutoSync > 5 * 60000 && navigator.onLine !== false) syncSoon(0);
+  }
   requestAnimationFrame(loop);
 }
 
@@ -1171,7 +1512,61 @@ $('tiles-add').addEventListener('click', () => {
   saveTiles(); fillTileSlots();
 });
 $('tiles-default').addEventListener('click', () => { tiles = [...DEFAULT_TILES]; saveTiles(); fillTileSlots(); });
-$('reset-session').addEventListener('click', e => confirmTap(e.currentTarget, () => { Object.assign(session, { speed: 0, rpm: 0, lean: 0 }); }));
+
+// Trips, trip details, trip log
+$('view-trips').addEventListener('click', e => {
+  const open = e.target.closest('[data-open-trip]');
+  if (!open) return;
+  const key = open.dataset.openTrip;
+  if (key === 'auto' && !autoTrip) {
+    if (lastAuto) openTrip({ id: lastAuto.id }, 'trips');
+    else notice('No auto trip yet. One starts by itself when the engine runs with the reader connected.');
+    return;
+  }
+  openTrip({ live: key }, 'trips');
+});
+const filedText = (rec, what) => (rec ? `${what} saved to the trip log.` : `${what}: too short to keep in the log.`);
+$('end-auto').addEventListener('click', e => confirmTap(e.currentTarget, () => {
+  finishAutoTrip().then(rec => notice(filedText(rec, 'Auto trip ended and')));
+}));
+$('open-log').addEventListener('click', () => setView('log'));
+$('log-back').addEventListener('click', () => setView('trips'));
+$('trip-back').addEventListener('click', () => setView(tripReturn));
+$('log-filter').addEventListener('change', () => { logSignature = ''; renderLog(); });
+$('log-list').addEventListener('click', e => {
+  const item = e.target.closest('.log-item');
+  if (item) openTrip({ id: item.dataset.id }, 'log');
+});
+$('trip-gpx').addEventListener('click', () => {
+  const rec = tripRef?.live ? tripRecord(liveTrip(tripRef.live), liveKind(tripRef.live), { route: tripRoute }) : { ...tripShown, route: tripRoute };
+  download(`adv390-${rec.kind}-${new Date(rec.startedAt).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.gpx`, toGpx(rec), 'application/gpx+xml');
+});
+$('trip-reset').addEventListener('click', e => confirmTap(e.currentTarget, () => {
+  const key = tripRef?.live;
+  if (key === 'auto') finishAutoTrip().then(rec => notice(filedText(rec, 'Auto trip ended and')));
+  else if (key !== undefined) resetTrip(Number(key)).then(rec => notice(rec ? `Trip ${Number(key) + 1} saved to the trip log and reset.` : `Trip ${Number(key) + 1} reset.`));
+  setView('trips');
+}));
+$('trip-delete').addEventListener('click', e => confirmTap(e.currentTarget, async () => {
+  if (!tripShown) return;
+  await tripStore.deleteTrip(tripShown.id);
+  if (lastAuto?.id === tripShown.id) lastAuto = null;
+  logDirty = true;
+  syncSoon();
+  notice('Trip deleted from the log.');
+  setView(tripReturn);
+}));
+$('sync-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const url = $('sync-url').value.trim();
+  if (url && !/^https?:\/\//i.test(url)) { notice('The trip server address starts with https:// (or http:// on your own network).'); return; }
+  Object.assign(syncSettings, { url, token: $('sync-token').value.trim(), enabled: true });
+  save(keys.sync, syncSettings);
+  runSync(true);
+});
+$('sync-now').addEventListener('click', () => runSync(true));
+$('gps-on').addEventListener('change', () => { gpsOn = $('gps-on').checked; save(keys.gps, gpsOn); syncGps(); });
+window.addEventListener('online', () => syncSoon(0));
 
 $('bitrate').addEventListener('change', () => { $('bitrate').dataset.edited = 'true'; });
 $('capture-form').addEventListener('submit', async e => {
@@ -1267,9 +1662,7 @@ $('cal-brake').addEventListener('click', () => {
 });
 document.querySelectorAll('[data-reset-trip]').forEach(button => button.addEventListener('click', () => confirmTap(button, () => {
   const i = Number(button.dataset.resetTrip);
-  trips[i].reset();
-  save(keys.trips, trips);
-  notice(`Trip ${i + 1} reset.`);
+  resetTrip(i).then(rec => notice(rec ? `Trip ${i + 1} saved to the trip log and reset.` : `Trip ${i + 1} reset.`));
 })));
 $('shift-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -1316,11 +1709,10 @@ $('cal-fuel').addEventListener('submit', e => {
   const litres = Number($('cal-fuel-value').value);
   calibration = { ...calibration, fuelScale: (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale) * litres / measured, fuelCalibrated: true };
   save(keys.calibration, calibration);
-  trips[1].fuelL = litres;
-  trips[1].reset();
+  trips[1].fuelL = litres; // the tank as the pump measured it goes into the log
+  resetTrip(1);
   calibration = { ...calibration, fuelBase: undefined };
   save(keys.calibration, calibration);
-  save(keys.trips, trips);
   notice(`Fuel calibrated: the dashboard had counted ${measured.toFixed(2)} L, the pump says ${litres} L. Trip 2 has been reset for the next tank.`);
 });
 $('cal-lean').addEventListener('submit', e => {
@@ -1427,5 +1819,19 @@ if (!nativeApp && !isStandalone) {
   });
 }
 
-if (VIEWS.includes(location.hash.slice(1))) setView(location.hash.slice(1));
+// The trip log lives in IndexedDB. Ask the browser to keep it even when the phone runs low on space.
+navigator.storage?.persist?.().catch(() => {});
+syncGps();
+TripStore.open(`adv390-trips${scope}`).then(async store => {
+  tripStore = store;
+  tripSync = new TripSync(store, syncSettings, s => save(keys.sync, s));
+  if (autoTripEnded(autoTrip, Date.now())) await finishAutoTrip(); // the bike was parked while the page was closed
+  await refreshLog();
+  if (demo) return;
+  if (syncSettings.enabled || syncSettings.url) syncSoon(500);
+  else tripSync.health().then(() => { syncSettings.enabled = true; save(keys.sync, syncSettings); syncSoon(0); }).catch(() => {}); // served by the trip server?
+}).catch(() => notice('This browser does not allow the trip log (private mode?). Trips still count, but finished trips are not kept.'));
+
+const startView = location.hash.slice(1) === 'trip' ? 'trips' : location.hash.slice(1);
+if (VIEWS.includes(startView)) setView(startView);
 requestAnimationFrame(loop);

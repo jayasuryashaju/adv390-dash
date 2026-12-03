@@ -85,6 +85,50 @@ Web Bluetooth needs Chrome or Edge (Android, Windows, macOS, Linux) and a secure
 
 The phone keeps its screen awake while connected (Screen Wake Lock), and reconnects by itself if the reader drops out of range or reboots.
 
+## Trips and the trip log
+
+The **Trips** screen (behind Ride) shows three trips side by side. Each card shows distance, average economy, fuel used, riding time and average speed. Tap a card for the full details and the route map.
+
+| Trip | Starts | Ends and goes into the log |
+| --- | --- | --- |
+| **Auto trip** | By itself when the engine runs with the reader connected | After 30 minutes without riding (a fuel stop keeps the same trip), or **End trip** |
+| **Trip 1**, **Trip 2** | At the first ride after a reset | When you reset it. Trip 2 also drives the fuel-left estimate, so reset it at a brim fill-up |
+
+The trip details show distance, fuel used, average economy, L/100 km, fuel rate, riding time (wheels turning), engine time, average and top speed, peak revs, hottest coolant, most lean each way and odometer start and end, plus the route on an OpenStreetMap map (green start, red end). Offline, the route shows as an outline. **GPX** exports the route for other mapping apps.
+
+**Trip log** (button on the Trips screen) lists every filed trip, newest first, filterable by type. Open one for its details and route, export it, or delete it. Trips shorter than 100 m and 30 s of riding are not logged.
+
+**GPS:** while connected and riding, the phone's location is saved every 20 m or 30 s (fixes worse than 50 m accuracy are skipped). The browser asks for location permission the first time. Turn it off under Trip log, *Sync and GPS*.
+
+**Where it is kept:** the running trips are kept in the browser's storage and the log and GPS track in IndexedDB, so nothing is lost on a reload, a crash or with no signal. Demo trips (`?demo=1`) are kept apart and are never synced.
+
+### Trip server (optional backend)
+
+`server/index.mjs` is a small Node backend with no npm packages: SQLite (built into Node 22.13+) holds the trips, a JSON API serves them, and the same server serves the dashboard. With it, the log survives clearing the phone's browser data, and every phone or laptop pointed at the server sees the same trips.
+
+```powershell
+npm run server
+```
+
+That listens on http://127.0.0.1:3901 with the database at `data/adv390-trips.db`. A dashboard opened from the server syncs by itself. To reach it from the phone, give it a token and a network address:
+
+```powershell
+$env:API_TOKEN = "<a long random string>"; $env:HOST = "0.0.0.0"; npm run server
+```
+
+Then on the phone open Trip log, *Sync and GPS*, enter the server address (`https://…`) and the token, and press **Save and sync**. The server refuses to listen on a network address without a token. Web Bluetooth needs https, so put the server behind an https proxy or tunnel, or keep serving the dashboard from your static https host and enter the server's https address there. The iPhone app also needs https.
+
+| Endpoint | Use |
+| --- | --- |
+| `GET /api/health` | `{ ok, authRequired, authorized, trips }`; needs no token |
+| `GET /api/trips?after=N` | Trip summaries changed after server sequence number N, with deletions, plus the newest `seq` |
+| `GET /api/trips/:id` | One trip with its route `[[lat, lon, time ms, km/h], …]` |
+| `GET /api/trips/:id.gpx` | The route as GPX |
+| `PUT /api/trips/:id` | Store a trip. If the server already has a newer edit it answers 409 with that one. `route: null` keeps the stored route |
+| `DELETE /api/trips/:id` | Delete; other devices learn of it at their next sync |
+
+Every call except health needs `Authorization: Bearer <API_TOKEN>` when a token is set. Settings: `PORT`, `HOST`, `DB_PATH`, `API_TOKEN`, `CORS_ORIGIN` (comma list; default `*`). The phone pushes after each filed trip, every 5 minutes and when it comes back online.
+
 ## Bluetooth protocol
 
 Service `4b544d39-0000-4a10-8c00-ca0000000001`:

@@ -1,6 +1,8 @@
 // Network first, cache fallback: always fresh when online, still opens offline on the bike.
-const CACHE = 'adv390-v50';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.mjs', 'manifest.webmanifest', 'icon.svg', 'bike-rear.png'];
+const CACHE = 'adv390-v51';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.mjs', 'triplog.mjs', 'tripstore.mjs', 'manifest.webmanifest', 'icon.svg', 'bike-rear.png'];
+// The trip server's answers must be live, and map tiles would fill the cache without end: neither is cached.
+const PASS = url => url.pathname.includes('/api/') || url.hostname.endsWith('tile.openstreetmap.org');
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -13,7 +15,7 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET' || PASS(new URL(event.request.url))) return;
   event.respondWith(fetch(event.request).then(response => {
     if (response.ok || response.type === 'opaque') {
       const copy = response.clone();

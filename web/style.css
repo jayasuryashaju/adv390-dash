@@ -429,6 +429,74 @@ body.shift-2 .alert-item { color: #ff6a00; }
 .trip-stats { margin: .4rem 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1.2rem; }
 .trip-stats dt { font-size: .82rem; color: var(--ink-soft); }
 .trip-stats dd { margin: 0; font: 700 1.6rem/1.15 var(--figure); font-variant-numeric: tabular-nums; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.trips-head .head-end { margin-left: auto; }
+.trips-head .flag + .head-end { margin-left: 0; }
+.trips-head .buttons { gap: .4rem; }
+.trip-card .key[data-armed] { color: var(--red); border-color: var(--red); }
+
+/* Live trips: Auto, Trip 1, Trip 2 side by side; the basics, a tap for the rest. */
+.live-trips { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+.live-trips .trip-card { display: grid; grid-template-rows: auto auto 1fr auto; padding-bottom: .6rem; }
+.trip-when { margin: .35rem 0 0; font-size: .85rem; color: var(--ink-soft); min-height: 1.3em; }
+.trip-body { cursor: pointer; }
+.live-trips .trip-lead { font-size: clamp(2.6rem, 7vw, 3.8rem); margin: .3rem 0 .6rem; }
+.live-trips .trip-stats dd { font-size: 1.35rem; }
+.trip-more {
+  justify-self: stretch; justify-content: space-between; margin-top: .8rem; min-height: 40px;
+  background: transparent; border: 0; border-top: 1px solid var(--rule); border-radius: 0; color: var(--accent); padding: .5em 0 0;
+  font: 600 .95rem/1 var(--figure); text-transform: uppercase; letter-spacing: .06em;
+}
+.trip-card[data-idle] .trip-lead, .trip-card[data-idle] .trip-stats dd { color: var(--ink-soft); }
+
+/* One trip: figures on the left, the route on the right. */
+.trip-detail-grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, 1.5fr); gap: var(--gutter); align-items: start; margin-top: .8rem; }
+.trip-figures .trip-lead { margin-top: 0; }
+.trip-figures .trip-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.trip-figures .trip-stats dd { font-size: 1.4rem; }
+.trip-stats .wide-stat { grid-column: 1 / -1; }
+.trip-map-wrap { position: relative; min-height: 280px; }
+.trip-map, .trip-route { width: 100%; height: clamp(280px, 58vh, 560px); border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); display: block; }
+.trip-route path { fill: none; stroke: var(--accent); stroke-width: 4; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+#trip-route-start { fill: var(--green); }
+#trip-route-end { fill: var(--red); }
+.map-note { margin: .4rem 0 0; font-size: .82rem; color: var(--ink-soft); }
+.trip-map .leaflet-container, .trip-map { font: inherit; }
+:root[data-theme="dark"] .trip-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); }
+.trip-map .leaflet-control-attribution { font-size: 10px; }
+
+/* Trip log */
+.log-filter select { min-height: 38px; padding: .3em .6em; width: auto; }
+.sync-card { border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); margin-bottom: 1rem; }
+.sync-card summary { display: flex; align-items: center; gap: .6rem; padding: .7rem 1rem; cursor: pointer; list-style: none; min-height: 44px; }
+.sync-card summary::-webkit-details-marker { display: none; }
+.sync-card summary b { font: 700 1rem/1 var(--figure); text-transform: uppercase; letter-spacing: .06em; }
+.sync-state { margin-left: auto; font-size: .85rem; color: var(--ink-soft); text-align: right; }
+.sync-state[data-state="ok"] { color: var(--green); }
+.sync-state[data-state="error"] { color: var(--amber); }
+.sync-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem var(--gutter); padding: 0 1rem 1rem; }
+.sync-form { display: grid; gap: .7rem; align-content: start; }
+.check { display: flex; align-items: center; gap: .6em; color: var(--ink); font-size: 1rem; }
+.check input { width: 22px; min-height: 22px; accent-color: var(--accent); }
+.log-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.log-month { font: 700 .85rem/1 var(--figure); text-transform: uppercase; letter-spacing: .08em; color: var(--ink-soft); padding: .9rem 0 .2rem; }
+.log-item {
+  width: 100%; display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: .4rem 1rem; align-items: center; text-align: left;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; padding: .55rem .8rem; min-height: 64px;
+  font: 400 1rem/1.25 var(--text);
+}
+.log-item:hover { border-color: var(--ink-faint); }
+.log-thumb { width: 76px; height: 52px; border-radius: 4px; background: var(--raised); }
+.log-thumb path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.log-main { display: grid; gap: .15rem; min-width: 0; }
+.log-main b { font: 700 1.05rem/1.2 var(--figure); letter-spacing: .02em; }
+.log-main span { font-size: .85rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-kind { display: inline-block; margin-right: .5em; padding: 0 .45em; border-radius: 3px; border: 1px solid var(--ink-faint); font: 600 .72rem/1.5 var(--text); color: var(--ink-soft); text-transform: uppercase; letter-spacing: .04em; vertical-align: .1em; }
+.log-figs { display: flex; gap: 1.2rem; font: 700 1.35rem/1 var(--figure); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.log-figs small { font-size: .6em; }
+.log-sync { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); display: inline-block; margin-left: .4em; vertical-align: .1em; }
+.log-sync[data-synced] { background: var(--green); }
+
 .tile-slots { margin: 0; padding-left: 1.6rem; display: grid; gap: .5rem; }
 .tile-slots li { padding-left: .3rem; }
 .tile-slots li { display: flex; gap: .5rem; align-items: center; }
@@ -529,6 +597,11 @@ dialog form { display: grid; gap: .9rem; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tiles-actions { grid-template-columns: 1fr 1fr; }
   .trip-cards { grid-template-columns: minmax(0, 1fr); }
+  .trip-detail-grid, .sync-body { grid-template-columns: minmax(0, 1fr); }
+  .trip-map, .trip-route { height: 46vh; }
+  .log-item { grid-template-columns: 60px minmax(0, 1fr); }
+  .log-thumb { width: 60px; height: 44px; }
+  .log-figs { grid-column: 2; font-size: 1.15rem; }
   .lamp span { display: none; }
   .keys { gap: .3rem; padding-left: 8px; padding-right: 8px; }
   .keys-mark, .keys-gap { display: none; }
@@ -595,6 +668,23 @@ dialog form { display: grid; gap: .9rem; }
   .tiles-actions .key { min-height: 0; padding: .2em .55em; font-size: 0; } /* icon only; the text stays as the button's name */
   .tiles-actions .key .i { width: 1.25rem; height: 1.25rem; }
 
+  /* Trip pages scroll, but the head stays compact and the map uses the height there is. */
+  .view:not(.cluster) { padding-top: .8rem; }
+  .trips-head { margin-bottom: .6rem; }
+  .trips-head h1 { font-size: 1.5rem; }
+  .live-trips { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .live-trips .trip-card { padding: .7rem .9rem .5rem; }
+  .live-trips .trip-lead { font-size: 2.6rem; margin: .2rem 0 .4rem; }
+  .live-trips .trip-stats { gap: .4rem .8rem; }
+  .live-trips .trip-stats dd { font-size: 1.15rem; }
+  .live-trips .trip-stats dt { font-size: .72rem; }
+  .trip-more { margin-top: .5rem; min-height: 34px; }
+  .trip-detail-grid { grid-template-columns: minmax(260px, .9fr) minmax(0, 1.4fr); margin-top: .4rem; }
+  .trip-map, .trip-route { height: calc(100dvh - 150px); min-height: 220px; }
+  .trip-figures .trip-lead { font-size: 2.8rem; margin-bottom: .5rem; }
+  .trip-figures .trip-stats { gap: .5rem .9rem; }
+  .trip-figures .trip-stats dd { font-size: 1.15rem; }
+  .trip-figures .trip-stats dt { font-size: .72rem; }
 
 
   /* State screens side by side: what happened on the left, the checks on the right. */

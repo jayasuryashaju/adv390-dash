@@ -46,6 +46,10 @@
     <symbol id="i-engine" viewBox="0 0 256 256" fill="currentColor"><path d="M236,100H225L190.83,65.86A19.86,19.86,0,0,0,176.69,60H144V44h20a12,12,0,0,0,0-24H100a12,12,0,0,0,0,24h20V60H64A20,20,0,0,0,44,80v48H28V108a12,12,0,0,0-24,0v64a12,12,0,0,0,24,0V152H44v16.69a19.86,19.86,0,0,0,5.86,14.14l39.31,39.31A19.86,19.86,0,0,0,103.31,228h73.38a19.86,19.86,0,0,0,14.14-5.86L225,188h11a20,20,0,0,0,20-20V120A20,20,0,0,0,236,100Zm-4,64H220a12,12,0,0,0-8.49,3.51L175,204H105L68,167V84H175l36.48,36.49A12,12,0,0,0,220,124h12Z"/></symbol>
     <symbol id="i-pencil-simple" viewBox="0 0 256 256" fill="currentColor"><path d="M230.14,70.54,185.46,25.85a20,20,0,0,0-28.29,0L33.86,149.17A19.85,19.85,0,0,0,28,163.31V208a20,20,0,0,0,20,20H92.69a19.86,19.86,0,0,0,14.14-5.86L230.14,98.82a20,20,0,0,0,0-28.28ZM91,204H52V165l84-84,39,39ZM192,103,153,64l18.34-18.34,39,39Z"/></symbol>
     <symbol id="i-caret-left" viewBox="0 0 256 256" fill="currentColor"><path d="M168.49,199.51a12,12,0,0,1-17,17l-80-80a12,12,0,0,1,0-17l80-80a12,12,0,0,1,17,17L97,128Z"/></symbol>
+    <symbol id="i-caret-right" viewBox="0 0 256 256" fill="currentColor"><path d="M87.51,56.49a12,12,0,0,1,17-17l80,80a12,12,0,0,1,0,17l-80,80a12,12,0,0,1-17-17L159,128Z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/></g><g fill="currentColor"><circle cx="4.5" cy="6" r="1.6"/><circle cx="4.5" cy="12" r="1.6"/><circle cx="4.5" cy="18" r="1.6"/></g></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/><rect x="8.6" y="8.6" width="6.8" height="6.8" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 19a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18.4 9.1 4.95 4.95 0 0 1 17 19Z"/><path d="M12 16.5v-6M9.5 13l2.5-2.5 2.5 2.5"/></g></symbol>
     <symbol id="i-arrow-counter-clockwise" viewBox="0 0 256 256" fill="currentColor"><path d="M228,128a100,100,0,0,1-98.66,100H128a99.39,99.39,0,0,1-68.62-27.29,12,12,0,0,1,16.48-17.45,76,76,0,1,0-1.57-109c-.13.13-.25.25-.39.37L54.89,92H72a12,12,0,0,1,0,24H24a12,12,0,0,1-12-12V56a12,12,0,0,1,24,0V76.72L57.48,57.06A100,100,0,0,1,228,128Z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 256 256" fill="currentColor"><path d="M228,128a12,12,0,0,1-12,12H140v76a12,12,0,0,1-24,0V140H40a12,12,0,0,1,0-24h76V40a12,12,0,0,1,24,0v76h76A12,12,0,0,1,228,128Z"/></symbol>
     <symbol id="i-trash" viewBox="0 0 256 256" fill="currentColor"><path d="M216,48H180V36A28,28,0,0,0,152,8H104A28,28,0,0,0,76,36V48H40a12,12,0,0,0,0,24h4V208a20,20,0,0,0,20,20H192a20,20,0,0,0,20-20V72h4a12,12,0,0,0,0-24ZM100,36a4,4,0,0,1,4-4h48a4,4,0,0,1,4,4V48H100Zm88,168H68V72H188ZM116,104v64a12,12,0,0,1-24,0V104a12,12,0,0,1,24,0Zm48,0v64a12,12,0,0,1-24,0V104a12,12,0,0,1,24,0Z"/></symbol>
@@ -339,32 +343,53 @@
           <svg class="i" aria-hidden="true"><use href="#i-caret-left"/></svg>Ride</button>
         <h1>Trips and fuel</h1>
         <span class="flag" id="fuel-flag" title="Calibrate at a brim fill-up in Signals, Fuel">Fuel not calibrated</span>
+        <button type="button" class="key small head-end" id="open-log"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>Trip log</button>
       </div>
 
-      <div class="trip-cards">
-        <section class="trip-card" id="trip-0">
-          <header><h2><svg class="i" aria-hidden="true"><use href="#i-path"/></svg>Trip 1</h2><button type="button" class="key small" data-reset-trip="0"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Reset</button></header>
-          <div class="trip-lead"><span data-f="distance">--</span><small>km</small></div>
-          <dl class="trip-stats">
-            <div><dt>Fuel used</dt><dd><span data-f="fuel">--</span><small>L</small></dd></div>
-            <div><dt>Average economy</dt><dd><span data-f="economy">--</span><small>km/L</small></dd></div>
-            <div><dt>Average consumption</dt><dd><span data-f="per100">--</span><small>L/100 km</small></dd></div>
-            <div><dt>Average fuel rate</dt><dd><span data-f="rate">--</span><small>L/h</small></dd></div>
-            <div title="Distance divided by the time the engine was running"><dt>Average speed</dt><dd><span data-f="speed">--</span><small>km/h</small></dd></div>
-            <div><dt>Engine time</dt><dd data-f="time">--</dd></div>
-          </dl>
+      <!-- Auto trip starts when the engine runs and is filed after 30 minutes without riding. Trip 1 and 2 run until reset;
+           a reset files them in the log first. Tap a card for everything about that trip. -->
+      <div class="trip-cards live-trips">
+        <section class="trip-card" data-trip="auto">
+          <header><h2><svg class="i" aria-hidden="true"><use href="#i-timer"/></svg>Auto trip</h2><button type="button" class="key small" id="end-auto"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>End trip</button></header>
+          <p class="trip-when" data-f="when">--</p>
+          <div class="trip-body" data-open-trip="auto">
+            <div class="trip-lead"><span data-f="distance">--</span><small>km</small></div>
+            <dl class="trip-stats">
+              <div><dt>Average economy</dt><dd><span data-f="economy">--</span><small>km/L</small></dd></div>
+              <div><dt>Fuel used</dt><dd><span data-f="fuel">--</span><small>L</small></dd></div>
+              <div><dt>Riding time</dt><dd data-f="time">--</dd></div>
+              <div><dt>Average speed</dt><dd><span data-f="speed">--</span><small>km/h</small></dd></div>
+            </dl>
+          </div>
+          <button type="button" class="trip-more" data-open-trip="auto">Details and route<svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></button>
         </section>
-        <section class="trip-card" id="trip-1">
+        <section class="trip-card" data-trip="0">
+          <header><h2><svg class="i" aria-hidden="true"><use href="#i-path"/></svg>Trip 1</h2><button type="button" class="key small" data-reset-trip="0"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Reset</button></header>
+          <p class="trip-when" data-f="when">--</p>
+          <div class="trip-body" data-open-trip="0">
+            <div class="trip-lead"><span data-f="distance">--</span><small>km</small></div>
+            <dl class="trip-stats">
+              <div><dt>Average economy</dt><dd><span data-f="economy">--</span><small>km/L</small></dd></div>
+              <div><dt>Fuel used</dt><dd><span data-f="fuel">--</span><small>L</small></dd></div>
+              <div><dt>Riding time</dt><dd data-f="time">--</dd></div>
+              <div><dt>Average speed</dt><dd><span data-f="speed">--</span><small>km/h</small></dd></div>
+            </dl>
+          </div>
+          <button type="button" class="trip-more" data-open-trip="0">Details and route<svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></button>
+        </section>
+        <section class="trip-card" data-trip="1">
           <header><h2><svg class="i" aria-hidden="true"><use href="#i-path"/></svg>Trip 2</h2><button type="button" class="key small" data-reset-trip="1"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Reset</button></header>
-          <div class="trip-lead"><span data-f="distance">--</span><small>km</small></div>
-          <dl class="trip-stats">
-            <div><dt>Fuel used</dt><dd><span data-f="fuel">--</span><small>L</small></dd></div>
-            <div><dt>Average economy</dt><dd><span data-f="economy">--</span><small>km/L</small></dd></div>
-            <div><dt>Average consumption</dt><dd><span data-f="per100">--</span><small>L/100 km</small></dd></div>
-            <div><dt>Average fuel rate</dt><dd><span data-f="rate">--</span><small>L/h</small></dd></div>
-            <div title="Distance divided by the time the engine was running"><dt>Average speed</dt><dd><span data-f="speed">--</span><small>km/h</small></dd></div>
-            <div><dt>Engine time</dt><dd data-f="time">--</dd></div>
-          </dl>
+          <p class="trip-when" data-f="when">--</p>
+          <div class="trip-body" data-open-trip="1">
+            <div class="trip-lead"><span data-f="distance">--</span><small>km</small></div>
+            <dl class="trip-stats">
+              <div><dt>Average economy</dt><dd><span data-f="economy">--</span><small>km/L</small></dd></div>
+              <div><dt>Fuel used</dt><dd><span data-f="fuel">--</span><small>L</small></dd></div>
+              <div><dt>Riding time</dt><dd data-f="time">--</dd></div>
+              <div><dt>Average speed</dt><dd><span data-f="speed">--</span><small>km/h</small></dd></div>
+            </dl>
+          </div>
+          <button type="button" class="trip-more" data-open-trip="1">Details and route<svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></button>
         </section>
       </div>
 
@@ -374,18 +399,72 @@
           <dl class="trip-stats">
             <div><dt>Using now</dt><dd><span id="fuel-rate">--</span><small>L/h</small></dd></div>
             <div><dt>Economy now</dt><dd><span id="fuel-inst">--</span><small>km/L</small></dd></div>
-          </dl>
-        </section>
-        <section class="trip-card">
-          <header><h2><svg class="i" aria-hidden="true"><use href="#i-flag-checkered"/></svg>This ride</h2><button type="button" id="reset-session" class="key small"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Reset</button></header>
-          <dl class="trip-stats">
-            <div><dt>Top speed</dt><dd><span id="max-speed">0</span><small>km/h</small></dd></div>
-            <div><dt>Peak</dt><dd><span id="max-rpm">0</span><small>rpm</small></dd></div>
-            <div><dt>Max lean</dt><dd id="max-lean">--</dd></div>
+            <div><dt>Fuel left (est.)</dt><dd><span id="fuel-left">--</span><small>L</small></dd></div>
+            <div><dt>Range (est.)</dt><dd><span id="fuel-range">--</span><small>km</small></dd></div>
           </dl>
         </section>
       </div>
-      <p class="hint">Trips count only while the dashboard is connected to the reader. Fuel figures use the bike's fuel flow (0x540) and stay estimates until you calibrate at a brim fill-up.</p>
+      <p class="hint">Trips count only while the dashboard is connected to the reader. Fuel figures use the bike's fuel flow (0x540) and stay estimates until you calibrate at a brim fill-up. Trip 2 also drives the fuel-left estimate, so reset it at a brim fill-up.</p>
+    </section>
+
+    <!-- TRIP: everything about one trip, live or from the log ------------------>
+    <section id="view-trip" class="view trip-detail" hidden aria-label="Trip details">
+      <div class="trips-head">
+        <button type="button" class="key back" id="trip-back">
+          <svg class="i" aria-hidden="true"><use href="#i-caret-left"/></svg><span id="trip-back-text">Trips</span></button>
+        <h1 id="trip-title">Trip</h1>
+        <span class="flag live" id="trip-live" hidden>Live</span>
+        <div class="buttons head-end">
+          <button type="button" class="key small" id="trip-gpx"><svg class="i" aria-hidden="true"><use href="#i-download-simple"/></svg>GPX</button>
+          <button type="button" class="key small" id="trip-reset"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg><span>Reset</span></button>
+          <button type="button" class="key small" id="trip-delete"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+        </div>
+      </div>
+      <p class="trip-when" id="trip-when"></p>
+      <div class="trip-detail-grid">
+        <div class="trip-figures">
+          <div class="trip-lead"><span id="trip-distance">--</span><small>km</small></div>
+          <dl class="trip-stats" id="trip-stats"></dl>
+        </div>
+        <div class="trip-map-wrap">
+          <div id="trip-map" class="trip-map" hidden></div>
+          <svg id="trip-route" class="trip-route" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid meet" aria-label="Route" hidden>
+            <path id="trip-route-path" d=""/><circle id="trip-route-start" r="7"/><circle id="trip-route-end" r="7"/>
+          </svg>
+          <p class="map-note" id="trip-map-note"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOG: every filed trip, kept on this device and synced to the trip server ---->
+    <section id="view-log" class="view log" hidden aria-label="Trip log">
+      <div class="trips-head">
+        <button type="button" class="key back" id="log-back">
+          <svg class="i" aria-hidden="true"><use href="#i-caret-left"/></svg>Trips</button>
+        <h1>Trip log</h1>
+        <label class="head-end log-filter"><span class="sr">Show</span>
+          <select id="log-filter">
+            <option value="">All trips</option><option value="auto">Auto trips</option><option value="trip1">Trip 1</option><option value="trip2">Trip 2</option>
+          </select>
+        </label>
+      </div>
+      <details class="sync-card" id="sync-card">
+        <summary><svg class="i" aria-hidden="true"><use href="#i-cloud"/></svg><b>Sync and GPS</b><span class="sync-state" id="sync-state">Not set up</span></summary>
+        <div class="sync-body">
+          <form id="sync-form" class="sync-form">
+            <label>Trip server address<input id="sync-url" type="url" inputmode="url" placeholder="Empty: the site this page came from" autocomplete="off" spellcheck="false"></label>
+            <label>API token<input id="sync-token" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="buttons"><button type="submit">Save and sync</button><button type="button" class="quiet" id="sync-now">Sync now</button></div>
+          </form>
+          <div>
+            <label class="check"><input type="checkbox" id="gps-on"> Record the route with GPS while connected</label>
+            <p class="hint">Trips are kept on this phone first, so the log works offline. With a trip server (<code>npm run server</code>) they are also copied there, and any phone or laptop signed in to the same server sees the same log. GPS points are saved every 20 m or 30 s while riding.</p>
+            <p class="hint" id="gps-state"></p>
+          </div>
+        </div>
+      </details>
+      <ol class="log-list" id="log-list"></ol>
+      <p class="empty" id="log-empty" hidden>No trips logged yet. An auto trip is filed after 30 minutes without riding, or when you end it. Trip 1 and Trip 2 are filed when you reset them.</p>
     </section>
 
     <!-- BUS ----------------------------------------------------------------->
