@@ -32,7 +32,8 @@ export class TripStore {
 }
 
 export class TripSync {
-  // settings: { url, token, seq, seqUrl } where url '' means the site that serves this page.
+  // settings: { url, token, seq, seqUrl, db } where url '' means the site that serves this page and db is the
+  // server database's id (a new one means the server lost its data: send everything again, count from 0).
   constructor(store, settings, saveSettings) {
     Object.assign(this, { store, settings, saveSettings, busy: null, state: 'off', detail: '', lastSync: null });
   }
@@ -57,13 +58,15 @@ export class TripSync {
       const h = await this.health();
       if (!h.authorized) throw Error(this.settings.token ? 'The server rejected the token' : 'The server needs a token');
       const url = this.base().href;
-      if (this.settings.seqUrl !== url) { this.settings.seq = 0; this.settings.seqUrl = url; }
-      for (const t of (await this.store.allTrips()).filter(t => t.syncedAt !== t.updatedAt)) {
+      const fresh = this.settings.seqUrl !== url || (h.db && this.settings.db !== h.db);
+      if (fresh) Object.assign(this.settings, { seq: 0, seqUrl: url });
+      for (const t of (await this.store.allTrips()).filter(t => fresh || t.syncedAt !== t.updatedAt)) {
         const { status, body } = await this.call(`trips/${t.id}`, { method: 'PUT', body: JSON.stringify(t) });
         if (status === 409) await this.take(body.trip, t);          // the server has a newer edit
         else await this.store.putTrip({ ...t, syncedAt: t.updatedAt });
         pushed++;
       }
+      this.settings.db = h.db ?? null; // only once everything has been sent: an interrupted resend runs again in full
       const { body } = await this.call(`trips?after=${this.settings.seq || 0}`);
       for (const remote of body.trips) {
         const local = await this.store.getTrip(remote.id);

@@ -72,3 +72,42 @@ test('body size is limited', () => withServer({ maxBodyBytes: 1000 }, async call
   const big = trip('trip-cccc03', { route: Array.from({ length: 200 }, (_, i) => [48, 13, T0 + i, 1]) });
   assert.equal((await call('/api/trips/trip-cccc03', { method: 'PUT', body: JSON.stringify(big) })).status, 413);
 }));
+
+test('a phone sends its whole log again when the server comes back with an empty database', async () => {
+  const { TripSync } = await import('../web/tripstore.mjs');
+  // The same address before and after, with a new empty database behind it: what a free Render restart looks like.
+  const dbs = [openTripDb(':memory:'), openTripDb(':memory:')];
+  let current = dbs[0];
+  const db = new Proxy({}, { get: (_, key) => (typeof current[key] === 'function' ? current[key].bind(current) : current[key]) });
+  const server = createTripServer({ db, token: 't0ken', webRoot: fileURLToPath(new URL('../web/', import.meta.url)) });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  const phoneStore = () => {
+    const rows = new Map();
+    return { rows, allTrips: async () => [...rows.values()], getTrip: async id => rows.get(id), putTrip: async rec => { rows.set(rec.id, rec); } };
+  };
+  try {
+    assert.notEqual(dbs[0].id, dbs[1].id);
+    const phone = phoneStore(), other = phoneStore();
+    phone.rows.set('trip-aaaa01', trip('trip-aaaa01'));
+    phone.rows.set('trip-bbbb02', trip('trip-bbbb02'));
+    const settings = { url: `http://127.0.0.1:${server.address().port}`, token: 't0ken', seq: 0, seqUrl: '' };
+    const sync = new TripSync(phone, settings, () => {});
+    assert.equal((await sync.sync()).pushed, 2);
+    assert.equal((await sync.sync()).pushed, 0, 'nothing new to send');
+    assert.equal(settings.seq, 2);
+
+    current = dbs[1]; // the server restarted empty
+    const again = await sync.sync();
+    assert.equal(again.state, 'ok', again.detail);
+    assert.equal(again.pushed, 2, 'the whole log goes up again');
+    assert.equal(dbs[1].count(), 2);
+
+    // Another phone that synced before the restart counts from 0 again, so it still gets the trips.
+    const otherSettings = { ...settings, seq: 99, db: dbs[0].id };
+    assert.equal((await new TripSync(other, otherSettings, () => {}).sync()).pulled, 2);
+    assert.equal(other.rows.size, 2);
+  } finally {
+    await new Promise(ok => server.close(ok));
+    dbs.forEach(d => d.close());
+  }
+});

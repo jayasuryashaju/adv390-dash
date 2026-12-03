@@ -8,7 +8,7 @@
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, extname, normalize, resolve } from 'node:path';
 import { sanitizeTripRecord, summaryOf, toGpx } from '../web/triplog.mjs';
@@ -32,7 +32,12 @@ export function openTripDb(path) {
       route TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS trips_seq ON trips(seq);
-    CREATE INDEX IF NOT EXISTS trips_started ON trips(started_at);`);
+    CREATE INDEX IF NOT EXISTS trips_started ON trips(started_at);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  // A random id per database. A host without a lasting disk (Render's free plan) starts a new, empty database on
+  // every restart; the id changes with it, so phones know to send their whole log again and to restart their count.
+  db.prepare('INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)').run('db', randomUUID());
+  const dbId = db.prepare('SELECT value FROM meta WHERE key = ?').get('db').value;
   const q = {
     row: db.prepare('SELECT summary, route, seq, updated_at FROM trips WHERE id = ?'),
     nextSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM trips'),
@@ -45,6 +50,7 @@ export function openTripDb(path) {
   };
   const withSeq = (summary, seq) => ({ ...JSON.parse(summary), seq });
   return {
+    id: dbId,
     get(id) {
       const r = q.row.get(id);
       return r ? { ...withSeq(r.summary, r.seq), route: JSON.parse(r.route) } : null;
@@ -107,7 +113,7 @@ export function createTripServer({ db, token = '', webRoot = null, corsOrigins =
     if (req.method === 'OPTIONS') { res.writeHead(204, cors(req)); res.end(); return; }
     const ok = authorized(req);
     if (path === '/api/health' && req.method === 'GET')
-      return send(req, res, 200, { ok: true, authRequired: !!token, authorized: ok, ...(ok ? { trips: db.count() } : {}) });
+      return send(req, res, 200, { ok: true, authRequired: !!token, authorized: ok, ...(ok ? { trips: db.count(), db: db.id } : {}) });
     if (!ok) return send(req, res, 401, { error: 'Missing or wrong API token' });
 
     if (path === '/api/trips' && req.method === 'GET') {

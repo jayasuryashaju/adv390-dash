@@ -144,6 +144,8 @@ Then on the phone open Trip log, *Sync and GPS*, enter the server address (`http
 | `PUT /api/trips/:id` | Store a trip. If the server already has a newer edit it answers 409 with that one. `route: null` keeps the stored route |
 | `DELETE /api/trips/:id` | Delete; other devices learn of it at their next sync |
 
+**On Render:** a Node web service from this repo, build command `node --version`, start command `npm run server`, environment `HOST=0.0.0.0`, `API_TOKEN=<a long random string>`, `CORS_ORIGIN=<the dashboard's https address>`. Render sets `PORT`, and `engines` in `package.json` asks for Node 22.13 or newer (built-in SQLite). On the free plan there is no persistent disk: the database starts empty after every redeploy or restart and the server sleeps after 15 minutes idle, so each phone's own trip log stays the main copy and the server relays between devices. A paid instance with a disk mounted at, say, `/var/data` and `DB_PATH=/var/data/adv390-trips.db` keeps the trips for good.
+
 Every call except health needs `Authorization: Bearer <API_TOKEN>` when a token is set. Settings: `PORT`, `HOST`, `DB_PATH`, `API_TOKEN`, `CORS_ORIGIN` (comma list; default `*`). The phone pushes after each filed trip, every 5 minutes and when it comes back online.
 
 ## Bluetooth protocol
