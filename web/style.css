@@ -648,3 +648,5 @@ dialog form { display: grid; gap: .9rem; }
 .screen-svg .lean-mini .lean-ground { stroke: var(--ink-faint); stroke-width: 3; stroke-linecap: round; }
 
 .screen-svg .lean-mini image { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55)); }
+.ota-box { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--rule); display: grid; gap: .5rem; }
+.ota-box progress { width: 100%; height: 10px; accent-color: var(--accent); }

@@ -116,7 +116,7 @@
             <g data-anchor="center">
               <text class="speed slant" x="1026" y="560" font-size="350" text-anchor="middle" data-bind="speed">--</text>
               <text class="unit-lg" x="1026" y="614" font-size="44" text-anchor="middle">km/h</text>
-              <text class="uncal" x="1026" y="652" font-size="20" text-anchor="middle" data-show="uncal">Speed not calibrated</text>
+              <text class="uncal" x="1026" y="652" font-size="20" text-anchor="middle" data-show="uncal">Auto-calibrating speed…</text>
             </g>
 
             <g data-anchor="right">
@@ -141,7 +141,7 @@
 
             <text class="speed slant" x="310" y="352" font-size="170" text-anchor="middle" data-bind="speed">--</text>
             <text class="unit-lg" x="310" y="388" font-size="24" text-anchor="middle">km/h</text>
-            <text class="uncal" x="310" y="410" font-size="13" text-anchor="middle" data-show="uncal">Speed not calibrated</text>
+            <text class="uncal" x="310" y="410" font-size="13" text-anchor="middle" data-show="uncal">Auto-calibrating speed…</text>
 
             <rect class="gear-card" x="470" y="190" width="106" height="166" rx="14"/>
             <text class="cap" x="523" y="210" font-size="14" text-anchor="middle">GEAR</text>
@@ -178,7 +178,7 @@
             <g data-anchor="center">
             <text class="speed" x="790" y="490" font-size="340" text-anchor="middle" data-bind="speed">--</text>
             <text class="unit-lg" x="790" y="552" font-size="40" text-anchor="middle">km/h</text>
-            <text class="uncal" x="790" y="592" font-size="22" text-anchor="middle" data-show="uncal">Speed not calibrated</text>
+            <text class="uncal" x="790" y="592" font-size="22" text-anchor="middle" data-show="uncal">Auto-calibrating speed…</text>
             </g>
 
             <g data-anchor="right">
@@ -206,7 +206,7 @@
 
             <text class="speed" x="20" y="390" font-size="250" data-bind="speed">--</text>
             <text class="unit-lg" x="26" y="440" font-size="30">km/h</text>
-            <text class="uncal" x="110" y="438" font-size="18" data-show="uncal">Speed not calibrated</text>
+            <text class="uncal" x="110" y="438" font-size="18" data-show="uncal">Auto-calibrating speed…</text>
 
             <circle class="gear-ring" cx="484" cy="268" r="84"/>
             <text class="gear" x="484" y="318" font-size="140" text-anchor="middle" data-bind="gear">--</text>
@@ -256,7 +256,7 @@
             <g data-anchor="center">
             <text class="speed" x="660" y="470" font-size="330" text-anchor="middle" data-bind="speed">--</text>
             <text class="unit-lg" x="660" y="528" font-size="42" text-anchor="middle">km/h</text>
-            <text class="uncal" x="660" y="566" font-size="22" text-anchor="middle" data-show="uncal">Speed not calibrated</text>
+            <text class="uncal" x="660" y="566" font-size="22" text-anchor="middle" data-show="uncal">Auto-calibrating speed…</text>
 
             <rect class="gear-box" x="1040" y="172" width="290" height="330" rx="24"/>
             <rect class="gear-accent" x="1064" y="494" width="242" height="6" rx="3"/>
@@ -277,7 +277,7 @@
 
             <text class="speed" x="18" y="420" font-size="250" data-bind="speed">--</text>
             <text class="unit-lg" x="24" y="468" font-size="30">km/h</text>
-            <text class="uncal" x="104" y="466" font-size="18" data-show="uncal">Speed not calibrated</text>
+            <text class="uncal" x="104" y="466" font-size="18" data-show="uncal">Auto-calibrating speed…</text>
 
             <rect class="gear-box" x="404" y="186" width="176" height="238" rx="20"/>
             <rect class="gear-accent" x="422" y="416" width="140" height="5" rx="2.5"/>
@@ -418,6 +418,16 @@
           </div>
         </form>
         <p class="hint" id="device-detail">Connect to the reader to control capture.</p>
+        <div class="ota-box">
+          <div class="inline-form">
+            <label class="grow">Firmware OTA (.bin)
+              <input id="ota-file" type="file" accept=".bin,application/octet-stream">
+            </label>
+            <button type="button" id="ota-flash" class="quiet" disabled>Flash over BLE</button>
+          </div>
+          <progress id="ota-progress" value="0" max="100" hidden></progress>
+          <p class="hint" id="ota-state">Select firmware.bin (.pio/build/esp32-c3-supermini/firmware.bin) to update over Bluetooth.</p>
+        </div>
       </div>
 
       <div class="table-tools">
@@ -503,10 +513,11 @@
       <div class="calibration">
         <div class="cal-block">
           <h2>Speed</h2>
-          <p class="hint">Hold a steady speed (riding, or spinning the rear wheel on a stand), read the bike's speedometer, and enter it here. Uses the rear wheel.</p>
+          <p class="hint">Auto-calibrates automatically from the bike's odometer (0x55A) after 0.5 km of riding. Optional manual override below.</p>
           <form id="cal-speed" class="inline-form">
             <label>Dash shows <input id="cal-speed-value" type="number" min="1" max="250" step="0.5" required> km/h</label>
             <button type="submit">Calibrate speed</button>
+            <button type="button" id="cal-speed-auto" class="quiet">Auto</button>
           </form>
           <p class="hint" id="cal-speed-state"></p>
         </div>
@@ -565,10 +576,14 @@
         </div>
         <div class="cal-block">
           <h2>Fuel</h2>
-          <p class="hint">Fill the tank to the brim and reset Trip 2. Ride with the dashboard connected the whole time. At the next brim fill-up, enter what the pump shows.</p>
+          <p class="hint">Uses 0x540 fuel flow integrated at 10 Hz. Optionally match your TFT average economy anytime, or calibrate from a brim-to-brim fill-up.</p>
+          <form id="cal-fuel-avg" class="inline-form">
+            <label>Dash AVG <input id="cal-fuel-avg-value" type="number" min="5" max="80" step="0.1" required> km/L</label>
+            <button type="submit">Match dash AVG</button>
+          </form>
           <form id="cal-fuel" class="inline-form">
             <label>Pump shows <input id="cal-fuel-value" type="number" min="0.5" max="20" step="0.01" required> L</label>
-            <button type="submit">Calibrate fuel</button>
+            <button type="submit" class="quiet">Fill-up calibrate</button>
           </form>
           <form id="cal-fuel-now" class="inline-form">
             <label>Fuel left now <input id="cal-fuel-now-value" type="number" min="0" max="30" step="0.1" value="6.5" required> L</label>

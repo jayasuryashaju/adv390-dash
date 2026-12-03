@@ -1,4 +1,5 @@
 #include <NimBLEDevice.h>
+#include <Update.h>
 #include "config.h"
 #include "capture.h"
 #include "ble_link.h"
@@ -13,10 +14,13 @@ namespace {
 constexpr uint8_t PACKET_FRAMES = 0x01;
 constexpr size_t RECORD_HEADER = 11;
 constexpr uint8_t CMD_START = 0x01, CMD_STOP = 0x02, CMD_MODE = 0x03;
+constexpr uint8_t OTA_BEGIN = 0x10, OTA_DATA = 0x11, OTA_FINISH = 0x12, OTA_ABORT = 0x13;
+constexpr uint8_t OTA_RSP_BEGIN = 0x80, OTA_RSP_ACK = 0x81, OTA_RSP_DONE = 0x82, OTA_RSP_ERR = 0x83;
 
 NimBLEServer* server = nullptr;
 NimBLECharacteristic* framesChar = nullptr;
 NimBLECharacteristic* statusChar = nullptr;
+NimBLECharacteristic* otaChar = nullptr;
 volatile bool clientConnected = false;
 volatile bool freshClient = false;
 volatile uint16_t payloadLimit = 20; // ATT MTU - 3; Web Bluetooth usually negotiates far more.
@@ -26,6 +30,56 @@ uint64_t rawSkipped = 0;            // Raw frames overwritten in the ring before
 // Commands arrive on the NimBLE host task and are executed from loop().
 volatile uint8_t pendingCommand = 0;
 volatile uint32_t pendingArgument = 0;
+
+// BLE OTA state (staged in callback, written to flash from loop()).
+portMUX_TYPE otaMux = portMUX_INITIALIZER_UNLOCKED;
+uint8_t otaStage[256];
+size_t otaStageLen = 0;
+volatile bool otaStageReady = false;
+volatile bool otaAbortPending = false;
+bool otaActive = false;
+uint32_t otaTotal = 0, otaWritten = 0, otaExpectedCrc = 0, otaRunningCrc = 0;
+
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
+  crc = ~crc;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) {
+      crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+    }
+  }
+  return ~crc;
+}
+
+uint32_t get32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) |
+         (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) |
+         (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void put32To(uint8_t* p, uint32_t v) {
+  p[0] = v & 0xff;
+  p[1] = (v >> 8) & 0xff;
+  p[2] = (v >> 16) & 0xff;
+  p[3] = (v >> 24) & 0xff;
+}
+
+void notifyOtaStatus(uint8_t type, uint8_t code, uint32_t value = 0) {
+  if (!otaChar || !otaChar->getSubscribedCount()) return;
+  uint8_t msg[6] = { type, code, 0, 0, 0, 0 };
+  put32To(msg + 2, value);
+  otaChar->setValue(msg, sizeof(msg));
+  otaChar->notify();
+}
+
+void notifyOtaAck(uint32_t nextOffset) {
+  if (!otaChar || !otaChar->getSubscribedCount()) return;
+  uint8_t msg[5] = { OTA_RSP_ACK, 0, 0, 0, 0 };
+  put32To(msg + 1, nextOffset);
+  otaChar->setValue(msg, sizeof(msg));
+  otaChar->notify();
+}
 
 uint8_t packet[256];
 size_t packetLength = 1;
@@ -68,6 +122,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer*, ble_gap_conn_desc*) override {
     clientConnected = false;
     payloadLimit = 20;
+    otaAbortPending = true;
   }
   void onMTUChange(uint16_t mtu, ble_gap_conn_desc*) override {
     payloadLimit = mtu > 3 ? mtu - 3 : 20;
@@ -95,6 +150,97 @@ class FramesCallbacks : public NimBLECharacteristicCallbacks {
     if (status == Status::ERROR_GATT) ++linkDropped;
   }
 };
+
+class OtaCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c) override {
+    const NimBLEAttValue value = c->getValue();
+    if (value.length() == 0 || value.length() > sizeof(otaStage)) return;
+    portENTER_CRITICAL(&otaMux);
+    if (!otaStageReady) {
+      memcpy(otaStage, value.data(), value.length());
+      otaStageLen = value.length();
+      otaStageReady = true;
+    }
+    portEXIT_CRITICAL(&otaMux);
+  }
+};
+
+void processOta() {
+  if (otaAbortPending) {
+    otaAbortPending = false;
+    if (otaActive) {
+      Update.abort();
+      otaActive = false;
+    }
+    portENTER_CRITICAL(&otaMux);
+    otaStageReady = false;
+    portEXIT_CRITICAL(&otaMux);
+  }
+  if (!otaStageReady) return;
+
+  uint8_t buf[256];
+  size_t len = 0;
+  portENTER_CRITICAL(&otaMux);
+  if (otaStageReady) {
+    len = otaStageLen;
+    memcpy(buf, otaStage, len);
+    otaStageReady = false;
+  }
+  portEXIT_CRITICAL(&otaMux);
+  if (!len) return;
+
+  const uint8_t op = buf[0];
+  if (op == OTA_BEGIN && len == 9) {
+    if (otaActive) { Update.abort(); otaActive = false; }
+    Capture::stop();
+    otaTotal = get32(buf + 1);
+    otaExpectedCrc = get32(buf + 5);
+    otaWritten = 0;
+    otaRunningCrc = 0;
+    if (otaTotal == 0 || !Update.begin(otaTotal, U_FLASH)) {
+      notifyOtaStatus(OTA_RSP_BEGIN, 1, 0);
+      return;
+    }
+    otaActive = true;
+    const uint32_t maxChunk = payloadLimit > 5 ? min<uint32_t>(payloadLimit - 5, 240) : 15;
+    notifyOtaStatus(OTA_RSP_BEGIN, 0, maxChunk);
+  } else if (op == OTA_DATA && len > 5) {
+    if (!otaActive) { notifyOtaStatus(OTA_RSP_ERR, 2, 0); return; }
+    const uint32_t offset = get32(buf + 1);
+    const size_t dataLen = len - 5;
+    if (offset != otaWritten) {
+      notifyOtaAck(otaWritten);
+      return;
+    }
+    if (otaWritten + dataLen > otaTotal) {
+      Update.abort(); otaActive = false;
+      notifyOtaStatus(OTA_RSP_ERR, 3, otaWritten);
+      return;
+    }
+    if (Update.write(buf + 5, dataLen) != dataLen) {
+      Update.abort(); otaActive = false;
+      notifyOtaStatus(OTA_RSP_ERR, 4, otaWritten);
+      return;
+    }
+    otaRunningCrc = crc32Update(otaRunningCrc, buf + 5, dataLen);
+    otaWritten += dataLen;
+    notifyOtaAck(otaWritten);
+  } else if (op == OTA_FINISH && len == 1) {
+    if (!otaActive) { notifyOtaStatus(OTA_RSP_DONE, 1, 0); return; }
+    if (otaWritten != otaTotal || otaRunningCrc != otaExpectedCrc || !Update.end(true)) {
+      Update.abort(); otaActive = false;
+      notifyOtaStatus(OTA_RSP_DONE, 2, otaWritten);
+      return;
+    }
+    otaActive = false;
+    notifyOtaStatus(OTA_RSP_DONE, 0, otaWritten);
+    delay(400);
+    ESP.restart();
+  } else if (op == OTA_ABORT) {
+    if (otaActive) { Update.abort(); otaActive = false; }
+    notifyOtaStatus(OTA_RSP_DONE, 3, otaWritten);
+  }
+}
 
 void runCommand() {
   const uint8_t command = pendingCommand;
@@ -124,6 +270,10 @@ void begin() {
   framesChar->setCallbacks(new FramesCallbacks());
   statusChar = service->createCharacteristic(Config::STATUS_UUID, NIMBLE_PROPERTY::READ);
   service->createCharacteristic(Config::CONTROL_UUID, NIMBLE_PROPERTY::WRITE)->setCallbacks(new ControlCallbacks());
+  otaChar = service->createCharacteristic(
+      Config::OTA_UUID,
+      NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
+  otaChar->setCallbacks(new OtaCallbacks());
   service->start();
   NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
   advertising->addServiceUUID(Config::SERVICE_UUID);
@@ -132,6 +282,8 @@ void begin() {
 }
 
 void update() {
+  processOta();
+  if (otaActive) return;
   runCommand();
   const uint32_t now = millis();
   if (!clientConnected) return;

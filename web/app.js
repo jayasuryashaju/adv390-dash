@@ -1,12 +1,12 @@
-import { Trip, RearBrake, BLE, commands, createClock, parseFramePacket, encodeFramePacket, hex, idLabel, frameKey, CaptureStore,
-  decodeSignal, validateSignal, toCsv, KTM_MAP, DEFAULT_CALIBRATION, decodeKtm, IdHunter, maskLabel, demoFrames } from './core.mjs';
+import { Trip, AutoSpeedCalibrator, RearBrake, BLE, commands, crc32, otaCommands, createClock, parseFramePacket, encodeFramePacket, hex, idLabel, frameKey, CaptureStore,
+  decodeSignal, validateSignal, toCsv, KTM_MAP, DEFAULT_CALIBRATION, sanitizeCalibration, decodeKtm, IdHunter, maskLabel, demoFrames } from './core.mjs';
 
 const $ = id => document.getElementById(id);
 const demo = new URLSearchParams(location.search).has('demo');
 
 // Demo data must never touch the real bike's trips, calibration or saved signals.
 const scope = demo ? '-demo' : '';
-const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v1', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}` };
+const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}` };
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { notice('Browser storage is unavailable; settings last until you close this page.'); } };
 
@@ -19,13 +19,14 @@ const telemetry = () => {
   return tel.brakeLight === undefined ? tel : { ...tel, ...rearBrake.read() };
 };
 let signals = load(keys.signals, []).flatMap(s => { try { return [validateSignal(s)]; } catch { return []; } });
-let calibration = { ...DEFAULT_CALIBRATION, ...load(keys.calibration, {}) };
+let calibration = sanitizeCalibration(load(keys.calibration, {}));
 if (demo) calibration.leanCalibrated = true; // generated lean is already in degrees
+const autoSpeed = new AutoSpeedCalibrator(load(keys.autoSpeed, {}));
 const trips = [0, 1].map(i => new Trip(load(keys.trips, [])[i] ?? {}));
 let status = null, previousStatus = null, bootId = null, rate = 0;
 let link = 'idle'; // idle | connecting | connected | reconnecting
 let paused = false, frozenRows = null, view = 'ride';
-let lastDeviceUs = 0, lastPacketAt = 0;
+let lastDeviceUs = 0, lastPacketAt = 0, lastAutoCalSave = 0;
 let engineRunning = false, keysTimer = 0;
 let lastStartPressAt = -Infinity; // The bus stays up while cranking; 0x120 D3 bit 0x10 shows the start button.
 const session = { speed: 0, rpm: 0, lean: 0 };
@@ -57,6 +58,7 @@ class BleTransport {
     const server = await this.device.gatt.connect();
     const service = await server.getPrimaryService(BLE.service);
     [this.frames, this.status, this.control] = await Promise.all([BLE.frames, BLE.status, BLE.control].map(u => service.getCharacteristic(u)));
+    this.ota = await service.getCharacteristic(BLE.ota).catch(() => null);
     this.frames.addEventListener('characteristicvaluechanged', e => {
       const v = e.target.value;
       this.h.packet(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
@@ -67,6 +69,68 @@ class BleTransport {
     await this.readStatus();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.readStatus(), 1000);
+  }
+  async flashOta(bytes, onProgress) {
+    if (!this.ota) throw Error('Reader firmware does not support BLE OTA yet. Flash once via USB.');
+    clearInterval(this.timer);
+    const waiters = [];
+    const onOtaMsg = e => {
+      const v = e.target.value;
+      const arr = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      for (let i = 0; i < waiters.length; i++) {
+        if (waiters[i].pred(arr)) {
+          const [w] = waiters.splice(i, 1);
+          clearTimeout(w.t);
+          w.resolve(arr);
+          break;
+        }
+      }
+    };
+    const waitFor = (pred, ms = 10000) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        const idx = waiters.findIndex(x => x.resolve === resolve);
+        if (idx >= 0) waiters.splice(idx, 1);
+        reject(Error('BLE OTA timeout waiting for reader'));
+      }, ms);
+      waiters.push({ pred, resolve, t });
+    });
+
+    this.ota.addEventListener('characteristicvaluechanged', onOtaMsg);
+    try {
+      await this.ota.startNotifications();
+      const crc = crc32(bytes);
+      const beginP = waitFor(a => a[0] === 0x80 || a[0] === 0x83);
+      await this.queue(() => this.ota.writeValueWithResponse(otaCommands.begin(bytes.length, crc)));
+      const beginRsp = await beginP;
+      if (beginRsp[0] === 0x83 || beginRsp[1] !== 0) throw Error(`OTA rejected (code ${beginRsp[1]})`);
+      const maxChunk = Math.max(15, Math.min(240, new DataView(beginRsp.buffer).getUint32(2, true) || 200));
+
+      let offset = 0;
+      while (offset < bytes.length) {
+        const end = Math.min(bytes.length, offset + maxChunk);
+        const ackP = waitFor(a => a[0] === 0x81 || a[0] === 0x83);
+        const pkt = otaCommands.data(offset, bytes.subarray(offset, end));
+        if (this.ota.writeValueWithoutResponse) await this.queue(() => this.ota.writeValueWithoutResponse(pkt));
+        else await this.queue(() => this.ota.writeValueWithResponse(pkt));
+        const rsp = await ackP;
+        if (rsp[0] === 0x83) throw Error(`OTA write error (code ${rsp[1]})`);
+        const nextOffset = new DataView(rsp.buffer).getUint32(1, true);
+        if (nextOffset === offset) throw Error('OTA offset stalled');
+        offset = nextOffset;
+        onProgress?.(offset, bytes.length);
+      }
+
+      const doneP = waitFor(a => a[0] === 0x82 || a[0] === 0x83, 15000);
+      await this.queue(() => this.ota.writeValueWithResponse(otaCommands.finish()));
+      const done = await doneP;
+      if (done[0] === 0x83 || done[1] !== 0) throw Error(`OTA verification failed (code ${done[1]})`);
+    } catch (err) {
+      await this.queue(() => this.ota.writeValueWithResponse(otaCommands.abort())).catch(() => {});
+      throw err;
+    } finally {
+      this.ota.removeEventListener('characteristicvaluechanged', onOtaMsg);
+      this.timer = setInterval(() => this.readStatus(), 1000);
+    }
   }
   async readStatus() {
     try {
@@ -212,7 +276,20 @@ const handlers = {
     store.ingest(frames);
     hunter.observe(frames);
     rearBrake.observe(frames);
-    trips.forEach(trip => trip.observe(frames, calibration.fuelScale));
+    autoSpeed.observe(frames);
+    const nextScale = !calibration.speedManual ? autoSpeed.scale() : null;
+    if (nextScale !== null) {
+      const firstLock = !calibration.speedCalibrated;
+      calibration = { ...calibration, speedScale: nextScale, speedCalibrated: true, speedAuto: true };
+      const nowMs = performance.now();
+      if (firstLock || nowMs - lastAutoCalSave > 10000) {
+        save(keys.calibration, calibration);
+        save(keys.autoSpeed, autoSpeed);
+        lastAutoCalSave = nowMs;
+      }
+      if (firstLock) notice(`Speed auto-calibrated from odometer (scale ${nextScale.toPrecision(4)}).`);
+    }
+    trips.forEach(trip => trip.observe(frames, calibration.fuelScale, calibration.speedScale));
   },
   status(next) {
     if (bootId && next.bootId !== bootId) {
@@ -629,7 +706,7 @@ const WIDGETS = {
   topSpeed: { icon: 'flag-checkered', label: 'Top speed', unit: 'km/h', get: () => session.speed },
   lean: { icon: 'crosshair-simple', label: 'Lean', unit: '°', get: t => t.lean === undefined ? undefined : Math.abs(t.lean) }
 };
-const DEFAULT_TILES = ['economyNow', 'trip1', 'odometer', 'coolant'], MAX_TILES = 8;
+const DEFAULT_TILES = ['economyNow', 'trip1Economy', 'trip1', 'coolant'], MAX_TILES = 8;
 let tiles = load(keys.tiles, DEFAULT_TILES).filter(w => WIDGETS[w]).slice(0, MAX_TILES);
 let tileSignature = '';
 
@@ -769,6 +846,13 @@ function syncControls() {
   $('stop').disabled = !live || !status?.running;
   $('hunt-baseline').disabled = !live || hunting;
   $('hunt-action').disabled = !live || hunting || !baselineDone;
+  const hasOtaFile = $('ota-file').files?.length > 0;
+  $('ota-flash').disabled = !live || !transport.ota || !hasOtaFile || otaBusy;
+  if (live && !transport.ota && !otaBusy) {
+    $('ota-state').textContent = 'Connected reader does not have BLE OTA yet; flash once via USB.';
+  } else if (live && transport.ota && !otaBusy && !hasOtaFile) {
+    $('ota-state').textContent = 'BLE OTA ready. Choose firmware.bin to update wirelessly.';
+  }
   $('device-detail').textContent = !live ? 'Connect to the reader to control capture.'
     : status?.error ? `Reader error: ${status.error}. Check wiring and bus speed.`
     : !status?.running ? 'Capture is stopped.'
@@ -914,7 +998,9 @@ function renderLean(tel) {
 function renderSignals() {
   const tel = telemetry();
   document.querySelectorAll('#ktm-map [data-key]').forEach(td => { td.textContent = formatLive(tel[td.dataset.key]); });
-  $('cal-speed-state').textContent = calibration.speedCalibrated ? `Calibrated: 1 raw step = ${calibration.speedScale.toPrecision(4)} km/h.` : `Not calibrated. Using a guess of ${DEFAULT_CALIBRATION.speedScale} km/h per raw step.`;
+  $('cal-speed-state').textContent = calibration.speedCalibrated
+    ? `${calibration.speedAuto ? 'Auto-calibrated from odometer' : 'Manual calibration'}: 1 raw step = ${calibration.speedScale.toPrecision(4)} km/h.`
+    : `Auto-calibrating against 0x55A odometer (${autoSpeed.totalKm.toFixed(1)} / 0.5 km). Using ${DEFAULT_CALIBRATION.speedScale} km/h per step meanwhile.`;
   $('cal-fuel-state').textContent = `${calibration.fuelCalibrated ? 'Calibrated' : 'Not calibrated, using a guess'}: ${(calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale).toPrecision(3)} L/h per step. Trip 2 has counted ${trips[1].fuelL.toFixed(2)} L, so about ${fuelLeft().toFixed(1)} of ${tankL()} L is left.`;
   if (document.activeElement !== $('cal-tank-value')) $('cal-tank-value').value = tankL();
   if (!$('cal-brake').disabled) $('cal-brake-state').textContent = `100 % = raw ${(calibration.brakeMax ?? DEFAULT_CALIBRATION.brakeMax).toLocaleString()}. Raw now: ${tel.frontBrake?.toLocaleString() ?? '--'}.`;
@@ -1016,17 +1102,26 @@ function showKeys() {
 // Smooth what's displayed, not what's calibrated: wheelRaw() above still reads the instantaneous raw
 // value for the calibration form. Snap straight to 0 so a real stop still reads immediately, matching
 // the sensor's own cutoff below ~3 km/h.
-let speedSmoothed = null;
+let speedSmoothed = null, fuelSmoothed = null;
 function smoothSpeed(tel) {
   if (tel.speed === undefined) { speedSmoothed = null; return; }
   const raw = tel.speed;
   speedSmoothed = raw <= 0.05 || speedSmoothed === null ? raw : speedSmoothed + (raw - speedSmoothed) * 0.3;
   tel.speed = speedSmoothed;
 }
+function smoothEconomy(tel) {
+  if (tel.fuelRate === undefined) { fuelSmoothed = null; return; }
+  fuelSmoothed = tel.fuelRaw === 0 ? 0 : fuelSmoothed === null ? tel.fuelRate : fuelSmoothed + (tel.fuelRate - fuelSmoothed) * 0.3;
+  tel.fuelRate = fuelSmoothed;
+  if (tel.speed === undefined || tel.speed < 3) tel.instantEconomy = null;
+  else if (tel.fuelRaw === 0 && tel.speed >= 5) tel.instantEconomy = 99.9;
+  else tel.instantEconomy = fuelSmoothed > 0 ? Math.min(99.9, tel.speed / fuelSmoothed) : null;
+}
 
 function render() {
   const tel = telemetry();
   smoothSpeed(tel);
+  smoothEconomy(tel);
   renderLamps(tel);
   syncKeys(); // uses the engine state from the previous frame
   if (!paused) {
@@ -1045,7 +1140,7 @@ function render() {
 let lastFrameAt = 0, lastTripSave = 0;
 function loop(t) {
   if (t - lastFrameAt > 45) { if (!paused || view !== 'bus') render(); lastFrameAt = t; }
-  if (t - lastTripSave > 5000) { save(keys.trips, trips); lastTripSave = t; renderClock(); }
+  if (t - lastTripSave > 5000) { save(keys.trips, trips); save(keys.autoSpeed, autoSpeed); lastTripSave = t; renderClock(); }
   requestAnimationFrame(loop);
 }
 
@@ -1115,10 +1210,36 @@ $('hunt-action').addEventListener('click', () => record('action', 8, 'action-sta
 $('cal-speed').addEventListener('submit', e => {
   e.preventDefault();
   const raw = wheelRaw();
-  if (!raw) { notice('The rear wheel is not turning in the data (0x12D). Spin it steadily, or ride at a steady speed, then try again.'); return; }
-  calibration = { ...calibration, speedScale: Number($('cal-speed-value').value) / raw, speedCalibrated: true };
+  if (!raw || raw < 10) { notice('Spin the rear wheel faster first (raw 0x12D is too low to calibrate accurately).'); return; }
+  const nextScale = Number($('cal-speed-value').value) / raw;
+  if (!Number.isFinite(nextScale) || nextScale <= 0 || nextScale > 1) { notice('Calculated speed scale is out of range. Check Dash speed and try again.'); return; }
+  calibration = { ...calibration, speedScale: nextScale, speedCalibrated: true, speedManual: true, speedAuto: false };
   save(keys.calibration, calibration);
-  notice('Speed calibrated against your speedometer. Speedometers read a few percent high, so this matches the dash rather than GPS.');
+  notice('Speed calibrated manually against your speedometer.');
+});
+$('cal-speed-auto').addEventListener('click', () => {
+  const s = autoSpeed.scale();
+  calibration = {
+    ...calibration,
+    speedManual: false,
+    speedAuto: s !== null,
+    speedCalibrated: s !== null,
+    speedScale: s ?? DEFAULT_CALIBRATION.speedScale
+  };
+  save(keys.calibration, calibration);
+  notice(s !== null ? `Speed set to auto-calibration (${s.toPrecision(4)} from odometer).` : 'Auto-calibration enabled; ride 0.5 km for automatic lock.');
+});
+$('cal-fuel-avg').addEventListener('submit', e => {
+  e.preventDefault();
+  const eco = trips[0].stats().economy ?? trips[1].stats().economy;
+  if (!eco) { notice('Ride at least 0.1–0.2 km with Trip 1 connected first so there is an average to match.'); return; }
+  const dashAvg = Number($('cal-fuel-avg-value').value);
+  const ratio = eco / dashAvg;
+  calibration = { ...calibration, fuelScale: (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale) * ratio, fuelCalibrated: true };
+  save(keys.calibration, calibration);
+  trips.forEach(t => { t.fuelL *= ratio; });
+  save(keys.trips, trips);
+  notice(`Fuel matched to ${dashAvg} km/L (scale ${calibration.fuelScale.toPrecision(3)} L/h per step).`);
 });
 $('lean-max-reset').addEventListener('click', () => { leanMax.left = leanMax.right = 0; });
 $('cal-lean-zero').addEventListener('click', () => {
@@ -1210,6 +1331,35 @@ $('cal-lean').addEventListener('submit', e => {
   calibration = { ...calibration, leanScale: Number($('cal-lean-value').value) / steps, leanCalibrated: true };
   save(keys.calibration, calibration);
   notice('Lean calibrated.');
+});
+
+let otaBusy = false;
+$('ota-file').addEventListener('change', syncControls);
+$('ota-flash').addEventListener('click', async () => {
+  const file = $('ota-file').files?.[0];
+  if (!file || link !== 'connected' || !transport.flashOta || otaBusy) return;
+  otaBusy = true;
+  $('ota-progress').hidden = false;
+  $('ota-progress').value = 0;
+  syncControls();
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length < 4096 || bytes[0] !== 0xe9) throw Error('Not a valid ESP32 firmware.bin (must start with 0xE9).');
+    $('ota-state').textContent = `Uploading ${file.name} (${Math.round(bytes.length / 1024)} KB) over BLE…`;
+    await transport.flashOta(bytes, (done, total) => {
+      const pct = Math.round((done / total) * 100);
+      $('ota-progress').value = pct;
+      $('ota-state').textContent = `Flashing over BLE: ${pct}% (${Math.round(done / 1024)} / ${Math.round(total / 1024)} KB)`;
+    });
+    $('ota-state').textContent = 'OTA verified! Reader is rebooting and will reconnect automatically.';
+    notice('Firmware updated over BLE! Reader is rebooting…');
+  } catch (err) {
+    $('ota-state').textContent = `OTA failed: ${err.message}`;
+    notice(`BLE OTA failed: ${err.message}`);
+  } finally {
+    otaBusy = false;
+    syncControls();
+  }
 });
 
 $('add-signal').addEventListener('click', () => openSignalDialog());

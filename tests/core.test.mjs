@@ -224,3 +224,71 @@ test('ID hunter finds a control held for the whole action recording', () => {
   assert.equal(held.byte, 3);
   assert.equal(held.mask, 0x80);
 });
+
+test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer and 0x12D', async () => {
+  const { AutoSpeedCalibrator } = await import('../web/core.mjs');
+  const cal = new AutoSpeedCalibrator();
+  // Simulate riding at true 60 km/h where real 0x12D scale is 0.0625 (so raw = 960).
+  // 0.1 km takes 6 seconds; prime on first 0.1 km tick, then measure 0.6 km (36 s).
+  const raw = 960;
+  const spd = us => ({ ...frame(0x12d, `00,${((raw >> 8) & 0xff).toString(16).padStart(2, '0')},${(raw & 0xff).toString(16).padStart(2, '0')},00,00,00,80,30`), us });
+  const odo = (tenths, us) => ({ ...frame(0x55a, `00,${((tenths >> 8) & 0xff).toString(16).padStart(2, '0')},${(tenths & 0xff).toString(16).padStart(2, '0')},00,00,00,00,00`), us });
+
+  cal.observe([odo(22417, 0)]); // initial anchor in mid-bucket
+  for (let s = 1; s <= 45; s++) {
+    for (let k = 0; k < 25; k++) cal.observe([spd((s * 1000 + k * 40 - 960) * 1000)]);
+    if (s % 6 === 0) cal.observe([odo(22417 + Math.floor(s / 6), s * 1e6)]);
+  }
+  const scale = cal.scale();
+  assert.ok(scale !== null);
+  assert.ok(Math.abs(scale - 0.0625) < 0.002);
+});
+
+test('fuel-cut coasting shows 99.9 km/L and Trip gives early average from calibrated wheel speed', async () => {
+  const { decodeKtm: dec } = await import('../web/core.mjs');
+  const coast = dec(rowsOf(frame(0x540, '00,00,00,00,00,02,80,00'), frame(0x12d, '00,01,90,00,00,00,80,30')), DEFAULT_CALIBRATION);
+  assert.equal(coast.instantEconomy, 99.9);
+
+  const trip = new Trip();
+  // 10 seconds at 54 km/h (0.15 km) and 1.8 L/h (0.005 L) -> 30 km/L before any 0x55A tick arrives
+  const spd = us => ({ ...frame(0x12d, '00,02,1C,00,00,00,80,30'), us }); // raw 540 * 0.1 = 54 km/h
+  const fuel = us => ({ ...frame(0x540, '00,64,00,00,00,02,80,00'), us }); // raw 100 * 0.018 = 1.8 L/h
+  for (let i = 0; i <= 100; i++) {
+    const us = i * 100000;
+    trip.observe([spd(us), fuel(us)], 0.018, 0.1);
+  }
+  const st = trip.stats();
+  assert.ok(st.economy !== null && Math.abs(st.economy - 30) < 0.5);
+});
+
+test('CRC32 and BLE OTA command encoding match standard IEEE 802.3 CRC', async () => {
+  const { crc32, otaCommands } = await import('../web/core.mjs');
+  const bytes = new TextEncoder().encode('123456789');
+  assert.equal(crc32(bytes), 0xcbf43926);
+
+  const begin = otaCommands.begin(510848, 0xcbf43926);
+  assert.equal(begin.length, 9);
+  assert.equal(begin[0], 0x10);
+  const v = new DataView(begin.buffer);
+  assert.equal(v.getUint32(1, true), 510848);
+  assert.equal(v.getUint32(5, true), 0xcbf43926);
+
+  const chunk = otaCommands.data(240, new Uint8Array([1, 2, 3]));
+  assert.equal(chunk[0], 0x11);
+  assert.equal(new DataView(chunk.buffer).getUint32(1, true), 240);
+  assert.deepEqual(Array.from(chunk.subarray(5)), [1, 2, 3]);
+  assert.deepEqual(Array.from(otaCommands.finish()), [0x12]);
+  assert.deepEqual(Array.from(otaCommands.abort()), [0x13]);
+});
+
+test('sanitizeCalibration resets corrupted speedScale values causing thousand-km/h readings', async () => {
+  const { sanitizeCalibration, DEFAULT_CALIBRATION } = await import('../web/core.mjs');
+  const bad = sanitizeCalibration({ speedScale: 100, speedCalibrated: true, speedManual: true });
+  assert.equal(bad.speedScale, DEFAULT_CALIBRATION.speedScale);
+  assert.equal(bad.speedCalibrated, false);
+  assert.equal(bad.speedManual, false);
+
+  const ok = sanitizeCalibration({ speedScale: 0.0625, speedCalibrated: true });
+  assert.equal(ok.speedScale, 0.0625);
+  assert.equal(ok.speedCalibrated, true);
+});

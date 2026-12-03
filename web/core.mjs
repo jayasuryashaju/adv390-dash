@@ -10,13 +10,43 @@ export const BLE = {
   service: '4b544d39-0000-4a10-8c00-ca0000000001',
   frames: '4b544d39-0001-4a10-8c00-ca0000000001',
   status: '4b544d39-0002-4a10-8c00-ca0000000001',
-  control: '4b544d39-0003-4a10-8c00-ca0000000001'
+  control: '4b544d39-0003-4a10-8c00-ca0000000001',
+  ota: '4b544d39-0004-4a10-8c00-ca0000000001'
 };
 
 export const commands = {
   start: bitrate => new Uint8Array([0x01, bitrate & 0xff, (bitrate >> 8) & 0xff, (bitrate >> 16) & 0xff, (bitrate >>> 24) & 0xff]),
   stop: () => new Uint8Array([0x02]),
   mode: raw => new Uint8Array([0x03, raw ? 1 : 0])
+};
+
+export function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let b = 0; b < 8; b++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+export const otaCommands = {
+  begin(size, crc) {
+    const out = new Uint8Array(9);
+    const v = new DataView(out.buffer);
+    out[0] = 0x10;
+    v.setUint32(1, size >>> 0, true);
+    v.setUint32(5, crc >>> 0, true);
+    return out;
+  },
+  data(offset, chunk) {
+    const out = new Uint8Array(5 + chunk.length);
+    out[0] = 0x11;
+    new DataView(out.buffer).setUint32(1, offset >>> 0, true);
+    out.set(chunk, 5);
+    return out;
+  },
+  finish: () => new Uint8Array([0x12]),
+  abort: () => new Uint8Array([0x13])
 };
 
 // Device time is sent as the low 32 bits of a microsecond clock; this restores a monotonic value.
@@ -190,6 +220,21 @@ export const RIDE_MODES = { 0: 'Street', 1: 'Offroad', 2: 'Rain' };
 export const DEFAULT_CALIBRATION = { speedScale: 0.1, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
 export const BRAKE_NOISE_FLOOR = 128; // At rest D1 wanders 0x00-0x30 on the owner's bike.
 
+export function sanitizeCalibration(saved = {}) {
+  const cal = { ...DEFAULT_CALIBRATION, ...saved };
+  if (!Number.isFinite(cal.speedScale) || cal.speedScale <= 0 || cal.speedScale > 1) {
+    cal.speedScale = DEFAULT_CALIBRATION.speedScale;
+    cal.speedCalibrated = false;
+    cal.speedManual = false;
+    cal.speedAuto = false;
+  }
+  if (!Number.isFinite(cal.fuelScale) || cal.fuelScale <= 0 || cal.fuelScale > 1) {
+    cal.fuelScale = DEFAULT_CALIBRATION.fuelScale;
+    cal.fuelCalibrated = false;
+  }
+  return cal;
+}
+
 // nowUs: device time used to drop values older than staleUs; null skips the age check.
 export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null, staleUs = 2000000) {
   const out = {};
@@ -253,20 +298,84 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
     // half in the second the engine stopped). D2 stayed 0; it is read as the high byte for safety.
     out.fuelRaw = d540[1] | (d540[2] << 8);
     out.fuelRate = out.fuelRaw * (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale);
-    out.instantEconomy = (out.speed ?? 0) >= 3 && out.fuelRate > 0 ? out.speed / out.fuelRate : null;
+    out.instantEconomy = (out.speed ?? 0) >= 5 && out.fuelRaw === 0 ? 99.9
+      : (out.speed ?? 0) >= 3 && out.fuelRate > 0 ? out.speed / out.fuelRate : null;
   }
   return out;
 }
 
+// Self-calibrates 0x12D wheel speed scale against the confirmed 0x55A odometer (0.1 km ticks).
+export class AutoSpeedCalibrator {
+  constructor(saved = {}) {
+    Object.assign(this, { lastOdo: null, primed: false, totalKm: 0, totalRawHours: 0, pendingRawHours: 0 }, saved);
+    this.lastSpeedUs = null; // Device clock; never persisted across sessions.
+  }
+  observe(frames) {
+    for (const f of frames) {
+      if (f.extended || f.remote || f.data.length !== 8) continue;
+      if (f.id === 0x12d) {
+        const raw = be16(f.data, 1);
+        if (this.lastSpeedUs !== null) {
+          const dtH = (f.us - this.lastSpeedUs) / 3.6e9;
+          if (dtH > 0 && dtH <= 1 / 3600 && raw > 0 && this.primed) {
+            this.pendingRawHours += raw * dtH;
+          }
+        }
+        this.lastSpeedUs = f.us;
+      } else if (f.id === 0x55a) {
+        const odo = odometerOf(f.data);
+        if (this.lastOdo === null) {
+          this.lastOdo = odo;
+          this.primed = false;
+          this.totalKm = 0;
+          this.totalRawHours = 0;
+          this.pendingRawHours = 0;
+        } else {
+          const delta = odo - this.lastOdo;
+          if (delta > 0 && delta <= 0.5) {
+            if (!this.primed) {
+              // Align to the first clean 0.1 km boundary before counting distance.
+              this.primed = true;
+              this.totalKm = 0;
+              this.totalRawHours = 0;
+              this.pendingRawHours = 0;
+            } else {
+              this.totalKm += delta;
+              this.totalRawHours += this.pendingRawHours;
+              this.pendingRawHours = 0;
+            }
+            this.lastOdo = odo;
+          } else if (delta > 0.5 || delta < 0) {
+            this.lastOdo = odo;
+            this.primed = false;
+            this.totalKm = 0;
+            this.totalRawHours = 0;
+            this.pendingRawHours = 0;
+          }
+        }
+      }
+    }
+  }
+  scale() {
+    if (this.totalKm < 0.5 || this.totalRawHours <= 0) return null;
+    const s = this.totalKm / this.totalRawHours;
+    return s >= 0.00005 && s <= 0.5 ? s : null;
+  }
+  toJSON() {
+    return { lastOdo: this.lastOdo, primed: this.primed, totalKm: this.totalKm, totalRawHours: this.totalRawHours, pendingRawHours: this.pendingRawHours };
+  }
+}
+
 // A trip: distance from the odometer (exact even across gaps), fuel integrated from 0x540 while frames
-// arrive. Economy uses only the kilometres covered while fuel was being measured.
+// arrive. Economy uses odometer km once >= 0.3 km, with wheel-speed distance fallback on very short hops.
 const odometerOf = d => ((d[0] << 16) | (d[1] << 8) | d[2]) / 10;
 export class Trip {
   constructor(saved = {}) {
-    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, runS: 0 }, saved);
-    this.lastFuelUs = null; // Device clock; meaningless across sessions, never saved.
+    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, saved);
+    this.lastFuelUs = null;  // Device clock; meaningless across sessions, never saved.
+    this.lastWheelUs = null; // Device clock; meaningless across sessions, never saved.
   }
-  observe(frames, fuelScale = DEFAULT_CALIBRATION.fuelScale) {
+  observe(frames, fuelScale = DEFAULT_CALIBRATION.fuelScale, speedScale = null) {
     for (const f of frames) {
       if (f.extended || f.remote || f.data.length !== 8) continue;
       if (f.id === 0x540) {
@@ -277,6 +386,11 @@ export class Trip {
           if (lh > 0) this.runS += dt;
         }
         this.lastFuelUs = f.us;
+      } else if (f.id === 0x12d && speedScale) {
+        const spd = be16(f.data, 1) * speedScale;
+        const dtH = this.lastWheelUs === null ? 0 : (f.us - this.lastWheelUs) / 3.6e9;
+        if (dtH > 0 && dtH <= 1 / 3600 && spd >= 3) this.wheelKm += spd * dtH;
+        this.lastWheelUs = f.us;
       } else if (f.id === 0x55a) {
         const odo = odometerOf(f.data);
         this.odoStart ??= odo;
@@ -287,17 +401,18 @@ export class Trip {
       }
     }
   }
-  reset() { Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, runS: 0 }); }
+  reset() { Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }); }
   stats() {
+    const ecoKm = this.measuredKm >= 0.3 ? this.measuredKm : (this.wheelKm >= 0.05 ? this.wheelKm : 0);
     return {
-      distance: this.odo === null || this.odoStart === null ? null : Math.max(0, this.odo - this.odoStart),
+      distance: this.odo === null || this.odoStart === null ? (this.wheelKm > 0 ? this.wheelKm : null) : Math.max(0, this.odo - this.odoStart),
       fuelL: this.fuelL,
-      economy: this.fuelL > 0.005 && this.measuredKm >= 0.2 ? this.measuredKm / this.fuelL : null,
+      economy: this.fuelL > 0.002 && ecoKm > 0 && (this.measuredKm >= 0.2 || this.wheelKm >= 0.05) ? ecoKm / this.fuelL : null,
       rate: this.runS >= 30 ? this.fuelL / (this.runS / 3600) : null,
       runS: this.runS
     };
   }
-  toJSON() { return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, runS: this.runS }; }
+  toJSON() { return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, wheelKm: this.wheelKm, runS: this.runS }; }
 }
 
 export class RearBrake {
@@ -415,4 +530,206 @@ export function demoFrames(sim, timeUs) {
     f(0x3c1, [0x17, 0x5e, sim.fuel, 0, 0x0c, 0x80, 0, 0]),
     f(0x55a, [odo >> 16, (odo >> 8) & 0xff, odo & 0xff, 0, 0, 0, 0, 0])
   ];
+}
+
+// ---------------------------------------------------------------------------
+// Bike Test Lab: multi-step snapshot, counter-filtering diff, and report export
+// ---------------------------------------------------------------------------
+export function summarizeCanWindow(frames) {
+  const ids = {};
+  let minUs = Infinity, maxUs = -Infinity;
+
+  for (const frame of frames || []) {
+    if (!frame) continue;
+    if (frame.us < minUs) minUs = frame.us;
+    if (frame.us > maxUs) maxUs = frame.us;
+
+    const key = frameKey(frame);
+    const data = frame.remote ? [] : (frame.data || []);
+    const payloadHex = data.map(b => hex(b, 2)).join(' ');
+    let entry = ids[key];
+
+    if (!entry) {
+      entry = {
+        key,
+        id: frame.id,
+        idHex: idLabel(frame.id, frame.extended),
+        extended: !!frame.extended,
+        remote: !!frame.remote,
+        dlc: frame.dlc,
+        count: 0,
+        firstUs: frame.us,
+        lastUs: frame.us,
+        firstData: [...data],
+        lastData: [...data],
+        minBytes: [...data],
+        maxBytes: [...data],
+        changingBytes: data.map(() => false),
+        distinctPayloads: []
+      };
+      entry._distinctMap = new Map();
+      ids[key] = entry;
+    }
+
+    entry.count += frame.count ?? 1;
+    entry.lastUs = frame.us;
+    for (let i = 0; i < data.length; i++) {
+      if (i >= entry.lastData.length) {
+        entry.firstData.push(data[i]);
+        entry.lastData.push(data[i]);
+        entry.minBytes.push(data[i]);
+        entry.maxBytes.push(data[i]);
+        entry.changingBytes.push(false);
+      } else {
+        if (data[i] !== entry.firstData[i]) entry.changingBytes[i] = true;
+        if (data[i] < entry.minBytes[i]) entry.minBytes[i] = data[i];
+        if (data[i] > entry.maxBytes[i]) entry.maxBytes[i] = data[i];
+        entry.lastData[i] = data[i];
+      }
+    }
+
+    const existing = entry._distinctMap.get(payloadHex);
+    if (existing) {
+      existing.count += frame.count ?? 1;
+      existing.lastUs = frame.us;
+    } else if (entry._distinctMap.size < 24) {
+      const record = { hex: payloadHex, bytes: [...data], count: frame.count ?? 1, firstUs: frame.us, lastUs: frame.us };
+      entry._distinctMap.set(payloadHex, record);
+      entry.distinctPayloads.push(record);
+    }
+  }
+
+  for (const entry of Object.values(ids)) delete entry._distinctMap;
+
+  return {
+    totalFrames: (frames || []).reduce((n, f) => n + (f?.count ?? 1), 0),
+    durationMs: Number.isFinite(minUs) && maxUs >= minUs ? Math.round((maxUs - minUs) / 1000) : 0,
+    uniqueIds: Object.keys(ids).length,
+    ids
+  };
+}
+
+export function diffWindowAgainstBaseline(baselineSummary, stepSummary) {
+  const baseIds = baselineSummary?.ids || {};
+  const stepIds = stepSummary?.ids || {};
+  const diffs = [];
+
+  for (const [key, step] of Object.entries(stepIds)) {
+    if (step.remote) continue;
+    const base = baseIds[key];
+
+    if (!base) {
+      diffs.push({
+        key,
+        id: step.id,
+        idHex: step.idHex,
+        extended: step.extended,
+        status: 'new_id',
+        score: 1000,
+        baseData: [],
+        peakData: step.lastData,
+        byteChanges: step.lastData.map((val, i) => ({
+          index: i, baseVal: null, peakVal: val, diffMask: 0xff, baseQuiet: true, kind: 'new_id'
+        }))
+      });
+      continue;
+    }
+
+    const byteCount = Math.max(base.lastData.length, step.lastData.length);
+    const diffMasks = new Array(byteCount).fill(0);
+    let peakPayload = step.lastData;
+    let bestScore = -1;
+
+    const candidates = step.distinctPayloads?.length ? step.distinctPayloads : [{ bytes: step.lastData }];
+    for (const candidate of candidates) {
+      let cleanHits = 0, anyHits = 0;
+      for (let i = 0; i < byteCount; i++) {
+        const xor = (base.lastData[i] ?? 0) ^ (candidate.bytes[i] ?? 0);
+        diffMasks[i] |= xor;
+        if (xor !== 0) {
+          anyHits++;
+          if (!base.changingBytes[i]) cleanHits++;
+        }
+      }
+      const score = cleanHits * 100 + anyHits;
+      if (score > bestScore) { bestScore = score; peakPayload = candidate.bytes; }
+    }
+
+    const byteChanges = [];
+    let cleanCount = 0, shiftCount = 0;
+
+    for (let i = 0; i < byteCount; i++) {
+      const baseQuiet = !base.changingBytes[i];
+      const bVal = base.lastData[i] ?? 0;
+      const pVal = peakPayload[i] ?? 0;
+      const mask = diffMasks[i];
+      const rangeShifted = !baseQuiet && (
+        (step.minBytes[i] ?? 0) < (base.minBytes[i] ?? 0) ||
+        (step.maxBytes[i] ?? 0) > (base.maxBytes[i] ?? 0)
+      );
+
+      if (baseQuiet && mask !== 0) {
+        cleanCount++;
+        byteChanges.push({ index: i, baseVal: bVal, peakVal: pVal, diffMask: mask, baseQuiet: true, kind: 'clean' });
+      } else if (rangeShifted) {
+        shiftCount++;
+        byteChanges.push({
+          index: i, baseVal: bVal, peakVal: pVal,
+          baseMin: base.minBytes[i], baseMax: base.maxBytes[i],
+          stepMin: step.minBytes[i], stepMax: step.maxBytes[i],
+          diffMask: mask, baseQuiet: false, kind: 'range_shift'
+        });
+      }
+    }
+
+    if (cleanCount > 0 || shiftCount > 0) {
+      diffs.push({
+        key, id: step.id, idHex: step.idHex, extended: step.extended,
+        status: cleanCount > 0 ? 'clean_change' : 'range_shift',
+        score: cleanCount * 100 + shiftCount * 10,
+        baseData: base.lastData, peakData: peakPayload, byteChanges
+      });
+    }
+  }
+
+  for (const [key, base] of Object.entries(baseIds)) {
+    if (!stepIds[key]) {
+      diffs.push({
+        key, id: base.id, idHex: base.idHex, extended: base.extended,
+        status: 'missing_id', score: 50, baseData: base.lastData, peakData: [], byteChanges: []
+      });
+    }
+  }
+
+  return diffs.sort((a, b) => b.score - a.score || a.id - b.id);
+}
+
+export function buildBikeTestReport({ status, calibration, baseline, steps }) {
+  return {
+    format: 'adv390-bike-test-v1',
+    createdAt: new Date().toISOString(),
+    device: status ? {
+      bitrate: status.bitrate,
+      mode: status.mode,
+      running: status.running,
+      received: status.received,
+      driverMissed: status.driverMissed,
+      driverOverruns: status.driverOverruns,
+      busErrors: status.busErrors,
+      linkDropped: status.linkDropped,
+      rawSkipped: status.rawSkipped
+    } : null,
+    calibration: calibration || null,
+    baseline: baseline || null,
+    steps: (steps || []).map(step => ({
+      id: step.id,
+      label: step.label,
+      action: step.action,
+      dash: step.dash || {},
+      durationMs: step.durationMs,
+      totalFrames: step.summary?.totalFrames || 0,
+      diffs: step.diffs || [],
+      summary: step.summary || null
+    }))
+  };
 }
