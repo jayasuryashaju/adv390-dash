@@ -20,9 +20,9 @@ This is how to turn an unknown CAN ID on the 390 Adventure into a named signal. 
 | Ride mode | 0x120 D4: 0, 2, 1 (also 0x541 D2 08/48/28) | From your capture; names assumed Street / Rain / Offroad |
 | Traction control | 0x12A D1: 28 on, 18 off (also 0x450 D4 bit 0x08, 0x12A D4 bit 0x20); Offroad ride mode turns it off | Confirmed on your bike |
 | ABS mode | 0x450 D3: 01 / 02 (also 0x12A D6 02/04, 0x12A D4 bit 0x08) | From your capture; assumed 01 Road, 02 Offroad |
-| Rear wheel speed | 0x12D D1–D2 (D2 seen up to 82 hand-spinning; cuts to 0 when the wheel stops) | From your capture; unit guessed 0.1 km/h, calibrate against the dash. Dashboard smooths the displayed value (EMA) since the raw signal is a per-pulse count and jitters visibly at render rate — see 2026-10-26 investigation below |
-| Vehicle speed, smoothed | 0x12E D1–D2 ≈ 0.7 × 0x12D, fades out after the wheel stops | From your capture |
-| Front wheel speed, tilt, lean | 0x12B | **Not sent on your bike**; front wheel still to be found |
+| Rear wheel speed | 0x12D D1 low nibble + D2 (12-bit BE `((D1&0x0F)<<8)|D2`; seen up to 82 hand-spinning, 71 rolling; cuts to 0 below ~29) | Confirmed byte layout (2026-12-03 rolling capture); unit guessed 0.1 km/h, auto-calibrated from 0x55A odometer |
+| Vehicle speed, smoothed | 0x12E D1 low nibble + D2 (front in D0–D1 top 12 bits) | Confirmed byte layout (2026-12-03 rolling capture); ≈ 0.7 × 0x12D, fades cleanly through low speed to 0 |
+| Front wheel speed | 0x12D D0–D1 top 12 bits (`(D0<<4)|(D1>>4)`) | Confirmed byte layout (2026-12-03 rolling capture); 0x12B is absent on this bike |
 | Traction control button | 0x450 D2 bit 0x01 | KTM family: check |
 | Slow RPM | 0x540 D1–D2 | KTM family: check |
 

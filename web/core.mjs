@@ -184,6 +184,8 @@ export function toCsv(frames) {
 // ---------------------------------------------------------------------------
 export const signed12 = value => (value & 0x800 ? value - 0x1000 : value);
 const be16 = (d, i) => (d[i] << 8) | d[i + 1];
+const u12Hi = (d, i = 0) => (d[i] << 4) | (d[i + 1] >> 4);
+const u12Lo = (d, i = 1) => ((d[i] & 0x0f) << 8) | d[i + 1];
 
 export const KTM_MAP = [
   { key: 'rpm', label: 'Engine speed', id: 0x120, where: 'D0-D1', rule: 'Big-endian, rpm', source: 'confirmed' },
@@ -196,9 +198,9 @@ export const KTM_MAP = [
   { key: 'clutch', label: 'Clutch lever', id: 0x129, where: 'D0 bit 0x08', rule: '1 = pulled', source: 'confirmed' },
   { key: 'absMode', label: 'ABS mode', id: 0x450, where: 'D3', rule: '01 Road, 02 Offroad (names to confirm; also 0x12A D6 02/04)', source: 'capture' },
   { key: 'traction', label: 'Traction control', id: 0x12a, where: 'D1 bit 0x10', rule: '28 on, 18 off (Offroad mode also turns it off)', source: 'confirmed' },
-  { key: 'rearWheel', label: 'Rear wheel speed', id: 0x12d, where: 'D1-D2', rule: 'Raw × speed calibration (guess 0.1 km/h); drops to 0 below ~3', source: 'calibrate' },
-  { key: 'speedFilteredRaw', label: 'Vehicle speed, smoothed (raw)', id: 0x12e, where: 'D1-D2', rule: '≈ 0.7 × 0x12D, fades out after the wheel stops', source: 'capture' },
-  { key: 'frontWheel', label: 'Front wheel speed (690 layout)', id: 0x12b, where: 'D0-D1', rule: 'Raw × speed calibration', source: 'absent' },
+  { key: 'rearWheel', label: 'Rear wheel speed', id: 0x12d, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front wheel); raw × speed calibration (guess 0.1 km/h); drops to 0 below ~3', source: 'calibrate' },
+  { key: 'speedFilteredRaw', label: 'Vehicle speed, smoothed (raw)', id: 0x12e, where: 'D1 low nibble + D2', rule: '12-bit BE smoothed copy (D0-D1 top 12 bits = front); fades out at stop', source: 'capture' },
+  { key: 'frontWheel', label: 'Front wheel speed (0x12D)', id: 0x12d, where: 'D0-D1, top 12 bits', rule: 'Raw × speed calibration (guess 0.1 km/h); drops to 0 below ~3', source: 'capture' },
   { key: 'tilt', label: 'Pitch / tilt', id: 0x12b, where: 'D5 + D6 high nibble', rule: 'Signed 12-bit', source: 'absent' },
   { key: 'lean', label: 'Lean angle', id: 0x12f, where: 'D0-D1, top 12 bits', rule: 'Signed 12-bit, right positive, minus upright zero × lean calibration (0x12B layout of the 690 is absent here)', source: 'capture' },
   { key: 'frontBrake', label: 'Front brake pressure', id: 0x290, where: 'D0-D1', rule: 'Raw, unit unknown; rest noise ≤ 48, full squeeze ≈ 23,000', source: 'confirmed' },
@@ -259,14 +261,17 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
   }
   if (d128) out.throttleClosed = (d128[2] & 0x01) !== 0;
   if (d12a) out.traction = d12a[1] & 0x10 ? 'Off' : 'On'; // 0x28 on, 0x18 off (owner capture)
-  // 390 Adventure (owner capture, rear wheel hand-spun): 0x12D D2 follows the rear wheel and cuts to 0
-  // when it stops; 0x12E D2 is a smoothed copy at ~0.7×. D1 is assumed to be the high byte.
+  // 390 Adventure (hand-spin + 2026-12-03 rolling capture): 0x12D packs two 12-bit big-endian wheel speeds
+  // into D0-D2: front = (D0<<4)|(D1>>4), rear = ((D1&0x0F)<<8)|D2 (both cut to 0 below ~30 raw).
+  // Previously be16(d12d, 1) mixed front wheel bits in D1's high nibble into rear speed, inflating it into thousands.
   if (d12d) {
-    out.rearWheelRaw = be16(d12d, 1);
+    out.frontWheelRaw = u12Hi(d12d, 0);
+    out.frontWheel = out.frontWheelRaw * calibration.speedScale;
+    out.rearWheelRaw = u12Lo(d12d, 1);
     out.rearWheel = out.rearWheelRaw * calibration.speedScale;
-    out.speed = out.rearWheel;
+    out.speed = out.rearWheel > 0 ? out.rearWheel : out.frontWheel;
   }
-  if (d12e) out.speedFilteredRaw = be16(d12e, 1);
+  if (d12e) out.speedFilteredRaw = u12Lo(d12e, 1);
   if (d12b) {
     out.frontWheel = be16(d12b, 0) * calibration.speedScale;
     out.rearWheel = be16(d12b, 2) * calibration.speedScale;
@@ -314,7 +319,7 @@ export class AutoSpeedCalibrator {
     for (const f of frames) {
       if (f.extended || f.remote || f.data.length !== 8) continue;
       if (f.id === 0x12d) {
-        const raw = be16(f.data, 1);
+        const raw = u12Lo(f.data, 1);
         if (this.lastSpeedUs !== null) {
           const dtH = (f.us - this.lastSpeedUs) / 3.6e9;
           if (dtH > 0 && dtH <= 1 / 3600 && raw > 0 && this.primed) {
@@ -387,7 +392,7 @@ export class Trip {
         }
         this.lastFuelUs = f.us;
       } else if (f.id === 0x12d && speedScale) {
-        const spd = be16(f.data, 1) * speedScale;
+        const spd = u12Lo(f.data, 1) * speedScale;
         const dtH = this.lastWheelUs === null ? 0 : (f.us - this.lastWheelUs) / 3.6e9;
         if (dtH > 0 && dtH <= 1 / 3600 && spd >= 3) this.wheelKm += spd * dtH;
         this.lastWheelUs = f.us;
@@ -513,12 +518,13 @@ export function demoFrames(sim, timeUs) {
   const lean12f = (Math.round(sim.lean / DEFAULT_CALIBRATION.leanScale) << 4) & 0xffff;
   const fuel = sim.rpm > 0 ? Math.round(14 + sim.rpm / 1000 * 3 + sim.throttle * 0.4) : 0;
   const odo = Math.round((sim.odo ?? 2143) * 10);
+  const frontS = Math.round(front * 0.7), rearS = Math.round(rear * 0.7);
   return [
     f(0x120, [sim.rpm >> 8, sim.rpm & 0xff, Math.round(sim.throttle * 2.53), sim.killRun ? 0x08 : 0, sim.map, 0, 0, 0x30 + tick * 0x20]),
     f(0x129, [(gear << 4) | (sim.clutch ? 0x08 : 0), 0, 0, 0, 0, 0, 0, 0x20 + tick * 0x20]),
     f(0x12a, [0x10, sim.map === 1 ? 0x18 : 0x28, 0x10, 0, sim.map === 1 ? 0 : 0x20, 0x48, 0x02, 0x3f + tick * 0x20]),
-    f(0x12d, [0, rear >> 8, rear & 0xff, 0, 0, 0, Math.min(255, Math.round(rear * 1.5)), 0x35 + tick * 0x20]),
-    f(0x12e, [0, (rear * 0.7) >> 8, Math.round(rear * 0.7) & 0xff, 0, 0, 0, 0xc0, 0x2e + tick * 0x20]),
+    f(0x12d, [(front >> 4) & 0xff, ((front & 0x0f) << 4) | ((rear >> 8) & 0x0f), rear & 0xff, 0, Math.min(255, Math.max(0, Math.round(1.8 * (front - 10)))), 0, Math.min(255, Math.max(0, Math.round(1.8 * (rear - 10)))), 0x35 + tick * 0x20]),
+    f(0x12e, [(frontS >> 4) & 0xff, ((frontS & 0x0f) << 4) | ((rearS >> 8) & 0x0f), rearS & 0xff, 0, 0, 0, 0xc0, 0x2e + tick * 0x20]),
     f(0x12b, [front >> 8, front & 0xff, rear >> 8, rear & 0xff, 0, tilt >> 4, ((tilt & 0x0f) << 4) | (lean >> 8), lean & 0xff]),
     f(0x290, [sim.brake >> 8, sim.brake & 0xff, 0, sim.brake > 1000 || sim.rearBrake ? 0x0e : 0x02, 0, 0, 0, 0]),
     f(0x12f, [lean12f >> 8, lean12f & 0xff, 0, 0x20, 0, 0, 0, tick]),

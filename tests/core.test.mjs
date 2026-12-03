@@ -147,12 +147,21 @@ test('odometer: 0x55A D0–D2 ÷ 10 km (owner dash 2,143 km)', () => {
   assert.equal(decodeKtm(rowsOf(frame(0x55a, '00,53,B6,00,00,00,00,00'))).odometer, 2143);
 });
 
-test('rear wheel speed from 0x12D D1–D2 (owner hand-spin capture), smoothed copy in 0x12E', () => {
-  const tel = decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30'), frame(0x12e, '00,00,3B,00,00,00,C0,2E')));
-  assert.equal(tel.rearWheelRaw, 82);
-  assert.ok(Math.abs(tel.speed - 8.2) < 1e-9);
-  assert.equal(tel.speedFilteredRaw, 59);
+test('wheel speeds from 0x12D packed 12-bit pairs (hand-spin and rolling capture), smoothed copy in 0x12E', () => {
+  const stand = decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30'), frame(0x12e, '00,00,3B,00,00,00,C0,2E')));
+  assert.equal(stand.frontWheelRaw, 0);
+  assert.equal(stand.rearWheelRaw, 82);
+  assert.ok(Math.abs(stand.speed - 8.2) < 1e-9);
+  assert.equal(stand.speedFilteredRaw, 59);
   assert.equal(decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, speedScale: 0.25 }).speed, 20.5);
+
+  // Real 2026-12-03 rolling capture frames: D0-D1 top 12 bits = front wheel (0x04B = 75), D1[3:0]+D2 = rear wheel (0x047 = 71).
+  // Previously be16(d, 1) yielded 0xB047 = 45,127 -> 4,512.7 km/h.
+  const roll = decodeKtm(rowsOf(frame(0x12d, '04,B0,47,00,74,00,6E,94'), frame(0x12e, '02,00,22,00,00,00,C0,B6')));
+  assert.equal(roll.frontWheelRaw, 75);
+  assert.equal(roll.rearWheelRaw, 71);
+  assert.ok(Math.abs(roll.speed - 7.1) < 1e-9);
+  assert.equal(roll.speedFilteredRaw, 34);
 });
 
 test('ride mode 0x120 D4 and traction control 0x12A D1 (owner capture)', () => {
@@ -228,11 +237,13 @@ test('ID hunter finds a control held for the whole action recording', () => {
 test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer and 0x12D', async () => {
   const { AutoSpeedCalibrator } = await import('../web/core.mjs');
   const cal = new AutoSpeedCalibrator();
-  // Simulate riding at true 60 km/h where real 0x12D scale is 0.0625 (so raw = 960).
+  // Simulate riding at true 60 km/h where real 0x12D scale is 0.0625 (so raw = 960 = 0x3C0 in both front & rear 12-bit fields).
   // 0.1 km takes 6 seconds; prime on first 0.1 km tick, then measure 0.6 km (36 s).
   const raw = 960;
-  const spd = us => ({ ...frame(0x12d, `00,${((raw >> 8) & 0xff).toString(16).padStart(2, '0')},${(raw & 0xff).toString(16).padStart(2, '0')},00,00,00,80,30`), us });
-  const odo = (tenths, us) => ({ ...frame(0x55a, `00,${((tenths >> 8) & 0xff).toString(16).padStart(2, '0')},${(tenths & 0xff).toString(16).padStart(2, '0')},00,00,00,00,00`), us });
+  const d0 = (raw >> 4) & 0xff, d1 = ((raw & 0x0f) << 4) | ((raw >> 8) & 0x0f), d2 = raw & 0xff;
+  const hex = n => n.toString(16).padStart(2, '0');
+  const spd = us => ({ ...frame(0x12d, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
+  const odo = (tenths, us) => ({ ...frame(0x55a, `00,${hex((tenths >> 8) & 0xff)},${hex(tenths & 0xff)},00,00,00,00,00`), us });
 
   cal.observe([odo(22417, 0)]); // initial anchor in mid-bucket
   for (let s = 1; s <= 45; s++) {
