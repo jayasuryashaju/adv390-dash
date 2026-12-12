@@ -1773,11 +1773,13 @@ $('cal-fuel-avg').addEventListener('submit', e => {
   e.preventDefault();
   const eco = trips[0].stats().economy ?? trips[1].stats().economy;
   if (!eco) { notice('Ride at least 0.1–0.2 km with Trip 1 connected first so there is an average to match.'); return; }
+  // 99.9 is the display cap (mostly coasting), not a measurement: matching it would set a wrong scale.
+  if (eco >= 99.9) { notice('Trip 1 is mostly coasting so far. Ride a few km under power, then match the dash AVG.'); return; }
   const dashAvg = Number($('cal-fuel-avg-value').value);
   const ratio = eco / dashAvg;
   calibration = { ...calibration, fuelScale: (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale) * ratio, fuelCalibrated: true };
   save(keys.calibration, calibration);
-  trips.forEach(t => { t.fuelL *= ratio; });
+  [...trips, autoTrip].forEach(t => { if (t) t.fuelL *= ratio; });
   save(keys.trips, trips);
   notice(`Fuel matched to ${dashAvg} km/L (scale ${calibration.fuelScale.toPrecision(3)} L/h per step).`);
 });
@@ -1945,9 +1947,8 @@ handlers.state('idle');
 if (window.BikeUnit) {
   $('carlink-btn').hidden = false;
   $('carlink-btn').addEventListener('click', () => window.BikeUnit.openCarLink());
-  let press = null;
-  $('clock').addEventListener('pointerdown', () => { press = setTimeout(() => window.BikeUnit.openSettings(), 800); });
-  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) $('clock').addEventListener(type, () => clearTimeout(press));
+  // A long press on a touch screen arrives as contextmenu (a pointer timer is cancelled by text selection).
+  $('clock').addEventListener('contextmenu', e => { e.preventDefault(); window.BikeUnit.openSettings(); });
 }
 if (nativeApp && window.NativeBle.autoConnect) toggleConnection();
 if (!window.NativeBle && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
