@@ -9,7 +9,7 @@ const demo = new URLSearchParams(location.search).has('demo');
 
 // Demo data must never touch the real bike's trips, calibration or saved signals.
 const scope = demo ? '-demo' : '';
-const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v2${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
+const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v3${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
   autoTrip: `adv390-autotrip-v1${scope}`, sync: 'adv390-sync-v1', gps: 'adv390-gps-v1', design: 'adv390-design-v1' };
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { notice('Browser storage is unavailable; settings last until you close this page.'); } };
@@ -28,9 +28,12 @@ let calibration = sanitizeCalibration(load(keys.calibration, {}));
 // - the old odometer self-calibration counted distance ridden while the link was down and learned a speed scale twice
 //   too high; it starts again (adv390-autospeed-v2) from the known 1/16 km/h per step;
 // - the unit's Settings only offered "Tank holds", so a fuel-left figure (6 L) was saved as the tank size.
-if (calibration.speedAuto && localStorage.getItem(keys.autoSpeed) === null) {
-  calibration = { ...calibration, speedScale: DEFAULT_CALIBRATION.speedScale, speedCalibrated: false, speedAuto: false };
-  localStorage.removeItem(keys.autoSpeed.replace('-v2', '-v1'));
+// - speed now comes from the ECU's vehicle speed (0x12E), whose steps differ from the 0x12D wheel steps the old
+//   scale (and the old self-calibration) was for: both start again.
+if (calibration.speedSource !== 'ecu') {
+  calibration = { ...calibration, speedScale: DEFAULT_CALIBRATION.speedScale, speedCalibrated: false, speedAuto: false,
+    speedManual: false, speedSource: 'ecu' };
+  for (const v of ['v1', 'v2']) localStorage.removeItem(keys.autoSpeed.replace('-v3', `-${v}`));
   save(keys.calibration, calibration);
 }
 if (calibration.tankL < 8 && !calibration.fuelBase) {
@@ -1579,7 +1582,7 @@ function openSignalDialog(prefill = {}) {
 }
 
 function wheelRaw() {
-  return decodeKtm(store.rows, calibration, deviceNow()).rearWheelRaw ?? null;
+  return decodeKtm(store.rows, calibration, deviceNow()).speedFilteredRaw ?? null;
 }
 
 // ===========================================================================

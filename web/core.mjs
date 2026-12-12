@@ -186,6 +186,9 @@ export const signed12 = value => (value & 0x800 ? value - 0x1000 : value);
 const be16 = (d, i) => (d[i] << 8) | d[i + 1];
 const u12Hi = (d, i = 0) => (d[i] << 4) | (d[i + 1] >> 4);
 const u12Lo = (d, i = 1) => ((d[i] & 0x0f) << 8) | d[i + 1];
+// 0x12E vehicle speed: rear field (D1 low nibble + D2), the front field (D0-D1 top 12 bits) when the rear reads 0.
+const ecuSpeedRaw = d => u12Lo(d, 1) || ((d[0] << 4) | (d[1] >> 4));
+export const WHEEL_PER_ECU_STEP = 0.685; // one 0x12D wheel step in 0x12E steps
 
 export const KTM_MAP = [
   { key: 'rpm', label: 'Engine speed', id: 0x120, where: 'D0-D1', rule: 'Big-endian, rpm', source: 'confirmed' },
@@ -198,9 +201,9 @@ export const KTM_MAP = [
   { key: 'clutch', label: 'Clutch lever', id: 0x129, where: 'D0 bit 0x08', rule: '1 = pulled', source: 'confirmed' },
   { key: 'absMode', label: 'ABS mode', id: 0x450, where: 'D3', rule: '01 Road, 02 Offroad (names to confirm; also 0x12A D6 02/04)', source: 'capture' },
   { key: 'traction', label: 'Traction control', id: 0x12a, where: 'D1 bit 0x10', rule: '28 on, 18 off (Offroad mode also turns it off)', source: 'confirmed' },
-  { key: 'rearWheel', label: 'Rear wheel speed', id: 0x12d, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front wheel); raw × speed calibration (guess 0.1 km/h); drops to 0 below ~3', source: 'calibrate' },
-  { key: 'speedFilteredRaw', label: 'Vehicle speed, smoothed (raw)', id: 0x12e, where: 'D1 low nibble + D2', rule: '12-bit BE smoothed copy (D0-D1 top 12 bits = front); fades out at stop', source: 'capture' },
-  { key: 'frontWheel', label: 'Front wheel speed (0x12D)', id: 0x12d, where: 'D0-D1, top 12 bits', rule: 'Raw × speed calibration (guess 0.1 km/h); drops to 0 below ~3', source: 'capture' },
+  { key: 'rearWheel', label: 'Rear wheel speed', id: 0x12d, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front wheel); raw × 0.685 × speed calibration; drops to 0 below ~3', source: 'capture' },
+  { key: 'speedFilteredRaw', label: 'Vehicle speed (ECU, raw)', id: 0x12e, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front); the speed shown, raw × speed calibration (0.143 km/h measured); fades out at stop', source: 'calibrate' },
+  { key: 'frontWheel', label: 'Front wheel speed (0x12D)', id: 0x12d, where: 'D0-D1, top 12 bits', rule: 'Raw × 0.685 × speed calibration; drops to 0 below ~3', source: 'capture' },
   { key: 'tilt', label: 'Pitch / tilt', id: 0x12b, where: 'D5 + D6 high nibble', rule: 'Signed 12-bit', source: 'absent' },
   { key: 'lean', label: 'Lean angle', id: 0x12f, where: 'D0-D1, top 12 bits', rule: 'Signed 12-bit, right positive, minus upright zero × lean calibration (0x12B layout of the 690 is absent here)', source: 'capture' },
   { key: 'frontBrake', label: 'Front brake pressure', id: 0x290, where: 'D0-D1', rule: 'Raw, unit unknown; rest noise ≤ 48, full squeeze ≈ 23,000', source: 'confirmed' },
@@ -219,7 +222,7 @@ export const KTM_MAP = [
 // 0x120 D4 on the 390 (owner capture): the ride mode number. Names follow KTM's menu order; confirm on the dash.
 export const RIDE_MODES = { 0: 'Street', 1: 'Offroad', 2: 'Rain' };
 // fuelScale: L/h per raw step of 0x540 D1. 0.018 puts a 390 idle (raw ~21) at ~0.38 L/h: a guess until a fill-up calibrates it.
-export const DEFAULT_CALIBRATION = { speedScale: 0.0625, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
+export const DEFAULT_CALIBRATION = { speedScale: 0.143, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
 export const BRAKE_NOISE_FLOOR = 128; // At rest D1 wanders 0x00-0x30 on the owner's bike.
 
 export function sanitizeCalibration(saved = {}) {
@@ -264,14 +267,20 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
   // 390 Adventure (hand-spin + 2026-12-03 rolling capture): 0x12D packs two 12-bit big-endian wheel speeds
   // into D0-D2: front = (D0<<4)|(D1>>4), rear = ((D1&0x0F)<<8)|D2 (both cut to 0 below ~30 raw).
   // Previously be16(d12d, 1) mixed front wheel bits in D1's high nibble into rear speed, inflating it into thousands.
+  // Speed is the ECU's vehicle speed in 0x12E (same packing): smooth, and it fades to 0 instead of cutting out
+  // below ~3 km/h. speedScale is km/h per 0x12E step. The raw wheel speeds in 0x12D run at 1/0.685 of 0x12E's steps
+  // (2026-12-03 rolling capture), so they share the one calibration.
   if (d12d) {
     out.frontWheelRaw = u12Hi(d12d, 0);
-    out.frontWheel = out.frontWheelRaw * calibration.speedScale;
+    out.frontWheel = out.frontWheelRaw * WHEEL_PER_ECU_STEP * calibration.speedScale;
     out.rearWheelRaw = u12Lo(d12d, 1);
-    out.rearWheel = out.rearWheelRaw * calibration.speedScale;
+    out.rearWheel = out.rearWheelRaw * WHEEL_PER_ECU_STEP * calibration.speedScale;
     out.speed = out.rearWheel > 0 ? out.rearWheel : out.frontWheel;
   }
-  if (d12e) out.speedFilteredRaw = u12Lo(d12e, 1);
+  if (d12e) {
+    out.speedFilteredRaw = ecuSpeedRaw(d12e);
+    out.speed = out.speedFilteredRaw * calibration.speedScale;
+  }
   if (d12b) {
     out.frontWheel = be16(d12b, 0) * calibration.speedScale;
     out.rearWheel = be16(d12b, 2) * calibration.speedScale;
@@ -309,11 +318,11 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
   return out;
 }
 
-// Self-calibrates 0x12D wheel speed scale against the confirmed 0x55A odometer (0.1 km ticks).
+// Self-calibrates the 0x12E vehicle speed scale against the confirmed 0x55A odometer (0.1 km ticks).
 // A 0.1 km stretch only counts when wheel speed arrived the whole way: a dropped link (or a new session) would add
 // odometer distance with no wheel time behind it and push the scale up (2x high after a ride with many drops).
 export const AUTO_SPEED_MIN_KM = 1;
-const AUTO_SPEED_RANGE = [0.75, 1.3]; // around the known 1/16 km/h per step; anything outside is bad data
+const AUTO_SPEED_RANGE = [0.8, 1.25]; // around the measured 0.143 km/h per step; anything outside is bad data
 export class AutoSpeedCalibrator {
   constructor(saved = {}) {
     Object.assign(this, { lastOdo: null, primed: false, totalKm: 0, totalRawHours: 0, pendingRawHours: 0 }, saved);
@@ -323,8 +332,8 @@ export class AutoSpeedCalibrator {
   observe(frames) {
     for (const f of frames) {
       if (f.extended || f.remote || f.data.length !== 8) continue;
-      if (f.id === 0x12d) {
-        const raw = u12Lo(f.data, 1);
+      if (f.id === 0x12e) {
+        const raw = ecuSpeedRaw(f.data);
         if (this.lastSpeedUs !== null) {
           const dtH = (f.us - this.lastSpeedUs) / 3.6e9;
           // Frames come 25 times a second; half a second without one is a dropped link.
@@ -335,7 +344,7 @@ export class AutoSpeedCalibrator {
         this.lastSpeedUs = f.us;
       } else if (f.id === 0x55a) {
         const odo = odometerOf(f.data);
-        if (this.lastSpeedUs === null || f.us - this.lastSpeedUs > 5e5 || f.us < this.lastSpeedUs) this.gap = true;
+        if (this.lastSpeedUs === null || Math.abs(f.us - this.lastSpeedUs) > 1.2e6) this.gap = true; // odometer frames may be up to 1 s old
         if (this.lastOdo === null) {
           this.lastOdo = odo;
           this.primed = false;
@@ -420,8 +429,8 @@ export class Trip {
         }
         if (!(dt > 0 && dt <= 0.5)) this.fuelGap = true; // 25 a second: half a second without one is a dropped link
         this.lastFuelUs = f.us;
-      } else if (f.id === 0x12d && speedScale) {
-        const spd = u12Lo(f.data, 1) * speedScale;
+      } else if (f.id === 0x12e && speedScale) {
+        const spd = ecuSpeedRaw(f.data) * speedScale;
         const dtH = this.lastWheelUs === null ? 0 : (f.us - this.lastWheelUs) / 3.6e9;
         if (dtH > 0 && dtH <= 1 / 3600 && spd >= 3 && spd <= 250) this.wheelKm += spd * dtH;
         this.lastWheelUs = f.us;

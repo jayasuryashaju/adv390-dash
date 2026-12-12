@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CaptureStore, decodeSignal, validateSignal, toCsv, frameKey, parseFramePacket, encodeFramePacket, createClock,
-  commands, decodeKtm, IdHunter, demoFrames, signed12, DEFAULT_CALIBRATION, RearBrake, Trip } from '../web/core.mjs';
+  commands, decodeKtm, IdHunter, demoFrames, signed12, DEFAULT_CALIBRATION, RearBrake, Trip, WHEEL_PER_ECU_STEP } from '../web/core.mjs';
 
 const frame = (id, hexBytes, extra = {}) => ({ id, extended: false, remote: false, dlc: 8, us: 1000, count: 1,
   data: hexBytes.split(',').map(b => parseInt(b, 16)), ...extra });
@@ -151,16 +151,17 @@ test('wheel speeds from 0x12D packed 12-bit pairs (hand-spin and rolling capture
   const stand = decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30'), frame(0x12e, '00,00,3B,00,00,00,C0,2E')));
   assert.equal(stand.frontWheelRaw, 0);
   assert.equal(stand.rearWheelRaw, 82);
-  assert.ok(Math.abs(stand.speed - 82 * DEFAULT_CALIBRATION.speedScale) < 1e-9);
+  assert.ok(Math.abs(stand.speed - 59 * DEFAULT_CALIBRATION.speedScale) < 1e-9); // the ECU's 0x12E speed
   assert.equal(stand.speedFilteredRaw, 59);
-  assert.equal(decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, speedScale: 0.25 }).speed, 20.5);
+  assert.equal(decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, speedScale: 0.25 }).speed, 82 * WHEEL_PER_ECU_STEP * 0.25); // no 0x12E: wheel speed stands in
 
   // Real 2026-12-03 rolling capture frames: D0-D1 top 12 bits = front wheel (0x04B = 75), D1[3:0]+D2 = rear wheel (0x047 = 71).
   // Previously be16(d, 1) yielded 0xB047 = 45,127 -> 4,512.7 km/h.
   const roll = decodeKtm(rowsOf(frame(0x12d, '04,B0,47,00,74,00,6E,94'), frame(0x12e, '02,00,22,00,00,00,C0,B6')));
   assert.equal(roll.frontWheelRaw, 75);
   assert.equal(roll.rearWheelRaw, 71);
-  assert.ok(Math.abs(roll.speed - 71 * DEFAULT_CALIBRATION.speedScale) < 1e-9);
+  assert.ok(Math.abs(roll.speed - 34 * DEFAULT_CALIBRATION.speedScale) < 1e-9);
+  assert.ok(Math.abs(roll.rearWheel - 71 * WHEEL_PER_ECU_STEP * DEFAULT_CALIBRATION.speedScale) < 1e-9);
   assert.equal(roll.speedFilteredRaw, 34);
 });
 
@@ -174,7 +175,7 @@ test('ride mode 0x120 D4 and traction control 0x12A D1 (owner capture)', () => {
 });
 
 test('fuel rate from 0x540 D1 and instant economy', () => {
-  const tel = decodeKtm(rowsOf(frame(0x540, '00,15,00,11,00,02,25,00'), frame(0x12d, '00,01,F4,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, fuelScale: 0.02, speedScale: 0.1 });
+  const tel = decodeKtm(rowsOf(frame(0x540, '00,15,00,11,00,02,25,00'), frame(0x12e, '00,01,F4,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, fuelScale: 0.02, speedScale: 0.1 });
   assert.equal(tel.fuelRaw, 21);
   assert.ok(Math.abs(tel.fuelRate - 0.42) < 1e-9);
   assert.ok(Math.abs(tel.instantEconomy - 50 / 0.42) < 1e-9);  // 50 km/h at 0.42 L/h
@@ -234,15 +235,15 @@ test('ID hunter finds a control held for the whole action recording', () => {
   assert.equal(held.mask, 0x80);
 });
 
-test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer and 0x12D', async () => {
+test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer and 0x12E', async () => {
   const { AutoSpeedCalibrator } = await import('../web/core.mjs');
   const cal = new AutoSpeedCalibrator();
-  // Simulate riding at true 60 km/h where real 0x12D scale is 0.0625 (so raw = 960 = 0x3C0 in both front & rear 12-bit fields).
+  // Simulate riding at true 60 km/h where 0x12E scale is 1/7 km/h per step (raw 420 in both 12-bit fields).
   // 0.1 km takes 6 seconds; prime on first 0.1 km tick, then measure 1.4 km (84 s).
-  const raw = 960;
+  const raw = 420; // 60 km/h at 1/7 km/h per step
   const d0 = (raw >> 4) & 0xff, d1 = ((raw & 0x0f) << 4) | ((raw >> 8) & 0x0f), d2 = raw & 0xff;
   const hex = n => n.toString(16).padStart(2, '0');
-  const spd = us => ({ ...frame(0x12d, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
+  const spd = us => ({ ...frame(0x12e, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
   const odo = (tenths, us) => ({ ...frame(0x55a, `00,${hex((tenths >> 8) & 0xff)},${hex(tenths & 0xff)},00,00,00,00,00`), us });
 
   cal.observe([odo(22417, 0)]); // initial anchor in mid-bucket
@@ -252,7 +253,7 @@ test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer a
   }
   const scale = cal.scale();
   assert.ok(scale !== null);
-  assert.ok(Math.abs(scale - 0.0625) < 0.002);
+  assert.ok(Math.abs(scale - 1 / 7) < 0.003);
 });
 
 test('fuel-cut coasting shows 99.9 km/L and Trip gives early average from calibrated wheel speed', async () => {
@@ -262,7 +263,7 @@ test('fuel-cut coasting shows 99.9 km/L and Trip gives early average from calibr
 
   const trip = new Trip();
   // 10 seconds at 54 km/h (0.15 km) and 1.8 L/h (0.005 L) -> 30 km/L before any 0x55A tick arrives
-  const spd = us => ({ ...frame(0x12d, '00,02,1C,00,00,00,80,30'), us }); // raw 540 * 0.1 = 54 km/h
+  const spd = us => ({ ...frame(0x12e, '00,02,1C,00,00,00,80,30'), us }); // raw 540 * 0.1 = 54 km/h
   const fuel = us => ({ ...frame(0x540, '00,64,00,00,00,02,80,00'), us }); // raw 100 * 0.018 = 1.8 L/h
   for (let i = 0; i <= 100; i++) {
     const us = i * 100000;
@@ -323,10 +324,10 @@ test('Trip heals stale inflated wheelKm and never reports 300+ km/L on startup',
 test('AutoSpeedCalibrator ignores odometer distance ridden while the link was down', async () => {
   const { AutoSpeedCalibrator } = await import('../web/core.mjs');
   const cal = new AutoSpeedCalibrator();
-  const raw = 960; // 60 km/h at the true 1/16 km/h per step
+  const raw = 420; // 60 km/h at 1/7 km/h per step
   const d0 = (raw >> 4) & 0xff, d1 = ((raw & 0x0f) << 4) | ((raw >> 8) & 0x0f), d2 = raw & 0xff;
   const hex = n => n.toString(16).padStart(2, '0');
-  const spd = us => ({ ...frame(0x12d, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
+  const spd = us => ({ ...frame(0x12e, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
   const odo = (tenths, us) => ({ ...frame(0x55a, `00,${hex((tenths >> 8) & 0xff)},${hex(tenths & 0xff)},00,00,00,00,00`), us });
   cal.observe([odo(22417, 0)]);
   // 3 km at 60 km/h (one 0.1 km tick every 6 s); in every other stretch the link drops for 2 of its 6 s.
@@ -337,7 +338,7 @@ test('AutoSpeedCalibrator ignores odometer distance ridden while the link was do
   }
   const scale = cal.scale();
   assert.ok(scale !== null);
-  assert.ok(Math.abs(scale - 0.0625) < 0.002, `scale ${scale}`);
+  assert.ok(Math.abs(scale - 1 / 7) < 0.003, `scale ${scale}`);
 });
 
 test('Trip economy skips odometer distance ridden while fuel was not counted', () => {
