@@ -5,8 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import java.io.File
@@ -16,7 +20,8 @@ import java.net.URL
 /**
  * Keeps Bike Dash up to date from the adv390-dash GitHub releases. Every push to main builds Bike
  * Dash and publishes it as release `bikedash-v<versionCode>` with BikeDash.apk attached. The unit
- * checks at boot and every few hours, downloads a newer build and installs it without asking.
+ * checks at boot, whenever it gets internet (home Wi-Fi) and every few hours, downloads a newer
+ * build and installs it without asking.
  *
  * It never installs while the reader is connected (the bike is on): installing restarts Bike Dash.
  * Only a build signed like the installed one installs, so only the ROM's own key can update it.
@@ -26,12 +31,23 @@ class Updater(private val context: Context, private val readerConnected: () -> B
     private val handler = Handler(thread.looper)
     private val apk = File(context.cacheDir, "update.apk")
     private var ready: Int? = null
+    @Volatile private var lastCheck = 0L
 
     fun start() {
         handler.postDelayed(::check, FIRST_CHECK_MS)
+        // The unit is mostly offline on the road; check as soon as it is online (home Wi-Fi).
+        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+                if (SystemClock.elapsedRealtime() - lastCheck < MIN_GAP_MS) return
+                lastCheck = SystemClock.elapsedRealtime()
+                handler.postDelayed(::check, 5_000)
+            }
+        }, handler)
     }
 
     private fun check() {
+        lastCheck = SystemClock.elapsedRealtime()
         handler.removeCallbacksAndMessages(null)
         runCatching { checkNow() }.onFailure { Log.w(TAG, "update check failed: ${it.message}") }
         handler.postDelayed(::check, CHECK_EVERY_MS)
@@ -140,5 +156,7 @@ class Updater(private val context: Context, private val readerConnected: () -> B
         private const val FIRST_CHECK_MS = 2 * 60_000L
         private const val CHECK_EVERY_MS = 6 * 60 * 60_000L
         private const val RETRY_PARKED_MS = 10 * 60_000L
+        /** Fewest minutes between checks set off by the network coming up. */
+        private const val MIN_GAP_MS = 15 * 60_000L
     }
 }
