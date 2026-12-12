@@ -1431,6 +1431,35 @@ function renderPalettePicker() {
   </fieldset>`).join('');
 }
 // The Customise dialog on the Ride screen: the design and colours of the ride mode the bike is in, then the values.
+// Settings on the unit work like a phone settings app: the sections on the left, one section on
+// the right, nothing to scroll.
+function unitSettingsTabs() {
+  const cal = document.querySelector('#view-signals .calibration');
+  const blocks = [...cal.querySelectorAll(':scope > .cal-block:not(.unit-hide)')];
+  const tabs = document.createElement('div');
+  tabs.className = 'set-tabs';
+  tabs.setAttribute('role', 'tablist');
+  const pick = i => blocks.forEach((block, j) => {
+    block.classList.toggle('active', i === j);
+    tabs.children[j].setAttribute('aria-selected', String(i === j));
+  });
+  blocks.forEach((block, i) => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    tab.textContent = block.querySelector('h2').textContent;
+    tab.addEventListener('click', () => pick(i));
+    tabs.append(tab);
+  });
+  const look = document.createElement('button'); // the ride-screen designs and colours, per ride mode
+  look.type = 'button';
+  look.textContent = 'Theme';
+  look.addEventListener('click', () => $('edit-tiles').click());
+  tabs.append(look);
+  cal.prepend(tabs);
+  pick(0);
+}
+
 function fillLookPicker() {
   const mode = lookMode();
   $('look-title').textContent = `Design for ${mode} mode`;
@@ -1944,9 +1973,12 @@ fillTargets();
 handlers.state('idle');
 // Bike unit (the Bike Dash Android app on the bike): CarLink is one button away, a long press on the clock opens
 // Android's settings, and the reader connects by itself.
-if (window.BikeUnit) {
+// ?unit previews the bike-unit layout in a browser.
+if (window.BikeUnit || new URLSearchParams(location.search).has("unit")) {
+  window.BikeUnit ??= { openCarLink() {}, openSettings() {} };
   document.body.classList.add('unit'); // the bike unit: riding screens only, a short Settings page
   document.querySelector('[data-view=signals] span').textContent = 'Settings';
+  unitSettingsTabs();
   $('carlink-btn').hidden = false;
   $('carlink-btn').addEventListener('click', () => window.BikeUnit.openCarLink());
   // A long press on a touch screen arrives as contextmenu (a pointer timer is cancelled by text selection).

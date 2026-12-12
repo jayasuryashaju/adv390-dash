@@ -8,7 +8,7 @@ import android.util.Log
 
 /**
  * Makes the phone behave as a bike unit, from boot: set up without a wizard, no lock screen, no
- * notification shade or quick settings, and the screen on while the bike powers it.
+ * notification shade or quick settings, the screen on while the bike powers it, and landscape.
  *
  * All of it needs permissions that only the platform key grants (WRITE_SECURE_SETTINGS,
  * ACCESS_KEYGUARD_SECURE_STORAGE, STATUS_BAR); a test install just logs that it could not.
@@ -21,6 +21,7 @@ class UnitSetup(private val context: Context) {
         markSetUp()
         disableLockScreen()
         stayOnWhilePowered()
+        landscape()
         disableShade()
     }
 
@@ -59,6 +60,16 @@ class UnitSetup(private val context: Context) {
         val any = BatteryManager.BATTERY_PLUGGED_AC or BatteryManager.BATTERY_PLUGGED_USB or
             BatteryManager.BATTERY_PLUGGED_WIRELESS
         Settings.Global.putInt(context.contentResolver, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, any)
+    }
+
+    /**
+     * The unit is mounted sideways: every screen (CarLink, Android settings) starts in landscape and
+     * the phone's sensor does not turn it to portrait. Bike Dash itself also asks for landscape.
+     */
+    private fun landscape() = attempt("lock the screen to landscape") {
+        val resolver = context.contentResolver
+        Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0)
+        Settings.System.putInt(resolver, Settings.System.USER_ROTATION, android.view.Surface.ROTATION_90)
     }
 
     /** No notification shade, quick settings or recents: the unit's buttons are its only controls. */

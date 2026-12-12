@@ -877,3 +877,42 @@ dialog form { display: grid; gap: .9rem; }
 .unit .look-dialog { width: min(1100px, calc(100vw - 24px)); }
 .unit .design-picker { grid-template-columns: repeat(6, 1fr); }
 .unit .design-card > span { display: none; }
+/* Settings on the unit: sections on the left, one at a time on the right, sized to the screen. */
+.unit main:has(#view-signals:not([hidden])) { overflow: hidden; }
+.unit #view-signals { height: 100%; max-width: none; padding: .7rem var(--gutter); display: flex; flex-direction: column; }
+.unit #view-signals > h1 { display: none; }
+.unit #view-signals .calibration { flex: 1; min-height: 0; margin: 0; padding: 0; border: 0; display: grid;
+  grid-template-columns: minmax(9rem, 22%) 1fr; gap: 1.4rem; }
+.unit .set-tabs { display: flex; flex-direction: column; gap: .4rem; min-height: 0; }
+.unit .set-tabs button { flex: 1; max-height: 3.4rem; text-align: left; padding: 0 1rem; font: 700 1.05rem/1 var(--figure);
+  text-transform: uppercase; letter-spacing: .05em; color: var(--ink-soft); background: transparent; border: 1px solid var(--rule); border-radius: 8px; }
+.unit .set-tabs button[aria-selected="true"] { color: var(--accent); border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.unit #view-signals .cal-block { display: none; }
+.unit #view-signals .cal-block.active { display: flex; flex-direction: column; gap: .5rem; min-height: 0; overflow: hidden; }
+.unit #view-signals .cal-block h2 { margin: 0; }
+.unit #view-signals .cal-block .hint { margin: 0; }
+/* Lean: the controls on the left, the live bike on the right, the picture as tall as the screen allows. */
+.unit #view-signals .cal-block.active:has(.lean-card) { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto auto 1fr;
+  column-gap: 1.4rem; align-content: start; }
+.unit .cal-block.active:has(.lean-card) > :not(.lean-card) { grid-column: 1; }
+.unit .cal-block.active .lean-card { grid-column: 2; grid-row: 1 / -1; margin: 0; max-width: none; min-height: 0; display: flex; flex-direction: column; align-items: center; }
+.unit .lean-card .lean-view { flex: 1; min-height: 0; width: auto; max-width: 100%; }
+.unit .lean-card p, .unit .lean-card .inline-form { margin: .2rem 0 0; }
+/* Shift light: the two rpm fields side by side so the section fits. */
+.unit #shift-form { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem 1rem; }
+.unit #shift-form .check, .unit #shift-form .buttons { grid-column: 1 / -1; }
+/* Theme window on the unit: designs and colours on the left, the values on the right, no scrolling. */
+.unit .look-dialog { width: calc(100vw - 16px); max-width: none; max-height: calc(100vh - 16px); padding: .6rem .9rem; overflow: hidden; }
+.unit #tiles-form { display: grid; grid-template-columns: 3fr 2fr; grid-template-rows: auto auto 1fr auto; column-gap: 1.2rem; row-gap: .4rem; }
+.unit #tiles-form > h2 { display: none; }
+.unit #look-title { grid-column: 1; grid-row: 1; }
+.unit #design-picker { grid-column: 1; grid-row: 2; grid-template-columns: repeat(3, 1fr); gap: .35rem; }
+.unit #design-picker .design-card { padding: .3rem; gap: .2rem; }
+.unit #design-picker .design-card b { font-size: .85rem; }
+.unit #palette-picker-mode { grid-column: 1; grid-row: 3 / 5; align-content: start; gap: .3rem; }
+.unit #palette-picker-mode > * { min-height: 2rem; padding: .15rem .55rem; font-size: .85rem; }
+.unit #tiles-form > h3:not(#look-title) { grid-column: 2; grid-row: 1; }
+.unit #tile-slots { grid-column: 2; grid-row: 2 / 4; margin: 0; overflow: hidden; display: grid; gap: .3rem; align-content: start; }
+.unit #tile-slots select, .unit #tile-slots button { min-height: 2rem; padding-block: 0; font-size: .85rem; }
+.unit #tiles-form > .buttons { grid-column: 2; grid-row: 4; flex-wrap: wrap; gap: .4rem; }
+.unit #tiles-form > .buttons button { min-height: 2.2rem; font-size: .85rem; }

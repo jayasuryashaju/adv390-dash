@@ -22,6 +22,7 @@
          with the platform key; a test install simply never shuts down. -->
     <uses-permission android:name="android.permission.SHUTDOWN" />
     <!-- The ROM has no setup wizard; the home screen marks the unit as set up (platform key only). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- No lock screen on the unit; also platform key only. -->
     <uses-permission android:name="android.permission.ACCESS_KEYGUARD_SECURE_STORAGE" />
@@ -89,7 +90,8 @@
             android:exported="true"
             android:resizeableActivity="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:screenOrientation="sensorLandscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
