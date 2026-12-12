@@ -146,7 +146,7 @@ label { display: grid; gap: .3em; font-size: .9rem; color: var(--ink-soft); }
 .clock { font: 600 1.35rem/1 var(--figure); font-variant-numeric: tabular-nums; padding-right: 1rem; border-right: 1px solid var(--rule); }
 .seg { display: flex; align-items: stretch; border: 1px solid var(--ink-faint); border-radius: 8px; overflow: hidden; }
 .seg .link { padding: 0 .9em; font: 600 .95rem/1 var(--figure); text-transform: uppercase; letter-spacing: .06em; }
-.topline .seg #theme { border: 0; border-left: 1px solid var(--ink-faint); border-radius: 0; background: var(--raised); min-height: 34px; text-transform: uppercase; }
+.topline .seg #theme, .topline .seg #carlink-btn { border: 0; border-left: 1px solid var(--ink-faint); border-radius: 0; background: var(--raised); min-height: 34px; text-transform: uppercase; }
 .link { display: inline-flex; align-items: center; gap: .45em; font-size: .85rem; color: var(--ink-soft); white-space: nowrap; }
 .link-icon { width: 20px; height: 20px; color: var(--ink-soft); }
 .link-icon[data-state="connected"] { color: var(--green); }

@@ -85,6 +85,14 @@ Web Bluetooth needs Chrome or Edge (Android, Windows, macOS, Linux) and a secure
 
 The phone keeps its screen awake while connected (Screen Wake Lock), and reconnects by itself if the reader drops out of range or reboots.
 
+### Bike unit app (Android)
+
+`android/` is **Bike Dash**, the dashboard app for a dedicated Android unit on the bike (a phone running a custom ROM with Bike Dash as its home screen, beside CarLink for CarPlay and Android Auto). It shows this same `web/` dashboard, bundled into the app at build time, and reaches the reader through native Bluetooth (`window.NativeBle`, like the iPhone app). Inside it the dashboard connects to the reader by itself, the top bar gains a **CarLink** button, and a long press on the clock opens Android's settings.
+
+Every push to `main` that touches `web/` or `android/` builds it (`.github/workflows/android.yml`) and publishes release `bikedash-v<version>`. Units check those releases at boot and every 6 hours and install a newer one by themselves, never while the reader is connected. The workflow signs with the unit ROM's platform key, from the `BIKEDASH_PLATFORM_PK8` and `BIKEDASH_PLATFORM_X509` secrets (base64): a unit only accepts an update signed like its built-in copy.
+
+Local build: `cd android && ./gradlew :app:assembleRelease`. A debug build installs beside the built-in app as `dev.adv390.dash.test`.
+
 ## Ride screen designs
 
 Each ride mode has its own **design** (the graphics) and **colours**. Change them on the Ride screen with **Customise**, which applies to the mode the bike is in, or for every mode under **Signals → Cluster designs and colours**.

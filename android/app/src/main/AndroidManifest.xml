@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The ADV390-CAN reader is found by a Bluetooth LE scan; it is never used for location. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <!-- GPS for the dashboard's trip log routes. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Bike Dash updates itself from the adv390-dash GitHub releases. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Installing those updates without asking; platform key only. -->
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+    <!-- Running from boot to shutdown (UnitService). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Shutting down when the bike's power goes away. Granted only when the ROM signs Bike Dash
+         with the platform key; a test install simply never shuts down. -->
+    <uses-permission android:name="android.permission.SHUTDOWN" />
+    <!-- The ROM has no setup wizard; the home screen marks the unit as set up (platform key only). -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- No lock screen on the unit; also platform key only. -->
+    <uses-permission android:name="android.permission.ACCESS_KEYGUARD_SECURE_STORAGE" />
+    <!-- No notification shade or quick settings on the unit; platform key only. -->
+    <uses-permission android:name="android.permission.STATUS_BAR" />
+    <!-- The DASH button over other apps, in place of a navigation bar; platform key only. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- CarLink is opened over the dashboard. -->
+    <queries>
+        <package android:name="com.carlink.app" />
+        <package android:name="com.carlink.app.hudtest" />
+    </queries>
+
+    <application
+        android:name=".BikeDashApp"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
+        android:theme="@style/Theme.BikeDash"
+        android:allowBackup="false">
+        <!-- The home screen of the bike unit; see HomeActivity. Priority only counts for system
+             apps: it puts Bike Dash ahead of the launcher. -->
+        <activity
+            android:name=".HomeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter android:priority="2">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".UnitService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Bike unit: shuts the unit down when the bike's power goes away" />
+        </service>
+
+        <receiver
+            android:name=".UnitService$Starter"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".Updater$InstallResult"
+            android:exported="false" />
+
+        <receiver
+            android:name=".PowerControlReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <activity
+            android:name=".DashActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

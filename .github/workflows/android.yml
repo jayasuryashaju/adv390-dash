@@ -1,0 +1,49 @@
+name: Bike Dash APK
+# Builds the Android dashboard (android/, with web/ bundled in) on every change to main and publishes it as
+# release bikedash-v<versionCode>. Bike units check these releases and update themselves.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['web/**', 'android/**', '.github/workflows/android.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bikedash-release
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: android } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Version
+        # Above the version built into the ROM, rising with every run.
+        run: echo "VERSION=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+      - name: Test and build
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease -PbikeDashVersion=$VERSION
+      - name: Sign with the ROM's platform key
+        # A bike unit only accepts an update signed like the Bike Dash built into its ROM.
+        env:
+          PLATFORM_PK8: ${{ secrets.BIKEDASH_PLATFORM_PK8 }}
+          PLATFORM_X509: ${{ secrets.BIKEDASH_PLATFORM_X509 }}
+        run: |
+          test -n "$PLATFORM_PK8" && test -n "$PLATFORM_X509" || { echo "::error::Set the BIKEDASH_PLATFORM_PK8 and BIKEDASH_PLATFORM_X509 secrets"; exit 1; }
+          echo "$PLATFORM_PK8" | base64 -d > "$RUNNER_TEMP/platform.pk8"
+          echo "$PLATFORM_X509" | base64 -d > "$RUNNER_TEMP/platform.x509.pem"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" sign --key "$RUNNER_TEMP/platform.pk8" --cert "$RUNNER_TEMP/platform.x509.pem" \
+            --out BikeDash.apk app/build/outputs/apk/release/app-release.apk
+          rm -f "$RUNNER_TEMP/platform.pk8"
+          "$tools/apksigner" verify --print-certs BikeDash.apk | grep SHA-256
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "bikedash-v$VERSION" BikeDash.apk --target "$GITHUB_SHA" \
+            --title "Bike Dash $VERSION" --notes "$(git log -1 --format='%s (%h)')"

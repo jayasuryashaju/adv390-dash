@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bike Dash</string>
+    <string name="no_carlink">CarLink is not installed</string>
+    <string name="permission_needed">Allow Nearby devices so Bike Dash can find the bike reader</string>
+    <string name="bike_status_bluetooth_off">Turn Bluetooth on for Bike Dash</string>
+    <string name="power_lost">Power off — shutting down in %d s</string>
+    <string name="power_stay_on">Stay on</string>
+    <string name="dash_button">DASH</string>
+    <string name="dash_button_description">Back to the dashboard</string>
+</resources>

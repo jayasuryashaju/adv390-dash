@@ -1940,6 +1940,16 @@ renderClock();
 buildMap();
 fillTargets();
 handlers.state('idle');
+// Bike unit (the Bike Dash Android app on the bike): CarLink is one button away, a long press on the clock opens
+// Android's settings, and the reader connects by itself.
+if (window.BikeUnit) {
+  $('carlink-btn').hidden = false;
+  $('carlink-btn').addEventListener('click', () => window.BikeUnit.openCarLink());
+  let press = null;
+  $('clock').addEventListener('pointerdown', () => { press = setTimeout(() => window.BikeUnit.openSettings(), 800); });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) $('clock').addEventListener(type, () => clearTimeout(press));
+}
+if (nativeApp && window.NativeBle.autoConnect) toggleConnection();
 if (!window.NativeBle && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // ===========================================================================
