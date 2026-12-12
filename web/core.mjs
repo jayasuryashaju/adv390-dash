@@ -219,7 +219,7 @@ export const KTM_MAP = [
 // 0x120 D4 on the 390 (owner capture): the ride mode number. Names follow KTM's menu order; confirm on the dash.
 export const RIDE_MODES = { 0: 'Street', 1: 'Offroad', 2: 'Rain' };
 // fuelScale: L/h per raw step of 0x540 D1. 0.018 puts a 390 idle (raw ~21) at ~0.38 L/h: a guess until a fill-up calibrates it.
-export const DEFAULT_CALIBRATION = { speedScale: 0.1, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
+export const DEFAULT_CALIBRATION = { speedScale: 0.0625, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
 export const BRAKE_NOISE_FLOOR = 128; // At rest D1 wanders 0x00-0x30 on the owner's bike.
 
 export function sanitizeCalibration(saved = {}) {
@@ -310,10 +310,15 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
 }
 
 // Self-calibrates 0x12D wheel speed scale against the confirmed 0x55A odometer (0.1 km ticks).
+// A 0.1 km stretch only counts when wheel speed arrived the whole way: a dropped link (or a new session) would add
+// odometer distance with no wheel time behind it and push the scale up (2x high after a ride with many drops).
+export const AUTO_SPEED_MIN_KM = 1;
+const AUTO_SPEED_RANGE = [0.75, 1.3]; // around the known 1/16 km/h per step; anything outside is bad data
 export class AutoSpeedCalibrator {
   constructor(saved = {}) {
     Object.assign(this, { lastOdo: null, primed: false, totalKm: 0, totalRawHours: 0, pendingRawHours: 0 }, saved);
     this.lastSpeedUs = null; // Device clock; never persisted across sessions.
+    this.gap = true;         // no wheel speed yet this session, so the current stretch is incomplete
   }
   observe(frames) {
     for (const f of frames) {
@@ -322,13 +327,15 @@ export class AutoSpeedCalibrator {
         const raw = u12Lo(f.data, 1);
         if (this.lastSpeedUs !== null) {
           const dtH = (f.us - this.lastSpeedUs) / 3.6e9;
-          if (dtH > 0 && dtH <= 1 / 3600 && raw > 0 && this.primed) {
-            this.pendingRawHours += raw * dtH;
-          }
+          // Frames come 25 times a second; half a second without one is a dropped link.
+          if (dtH > 0 && dtH <= 0.5 / 3600) {
+            if (raw > 0 && this.primed) this.pendingRawHours += raw * dtH;
+          } else this.gap = true;
         }
         this.lastSpeedUs = f.us;
       } else if (f.id === 0x55a) {
         const odo = odometerOf(f.data);
+        if (this.lastSpeedUs === null || f.us - this.lastSpeedUs > 5e5 || f.us < this.lastSpeedUs) this.gap = true;
         if (this.lastOdo === null) {
           this.lastOdo = odo;
           this.primed = false;
@@ -344,11 +351,14 @@ export class AutoSpeedCalibrator {
               this.totalKm = 0;
               this.totalRawHours = 0;
               this.pendingRawHours = 0;
+            } else if (this.gap) {
+              this.pendingRawHours = 0; // incomplete stretch: start counting again from this tick
             } else {
               this.totalKm += delta;
               this.totalRawHours += this.pendingRawHours;
               this.pendingRawHours = 0;
             }
+            this.gap = false;
             this.lastOdo = odo;
           } else if (delta > 0.5 || delta < 0) {
             this.lastOdo = odo;
@@ -362,9 +372,9 @@ export class AutoSpeedCalibrator {
     }
   }
   scale() {
-    if (this.totalKm < 0.5 || this.totalRawHours <= 0) return null;
-    const s = this.totalKm / this.totalRawHours;
-    return s >= 0.00005 && s <= 0.5 ? s : null;
+    if (this.totalKm < AUTO_SPEED_MIN_KM || this.totalRawHours <= 0) return null;
+    const s = this.totalKm / this.totalRawHours, base = DEFAULT_CALIBRATION.speedScale;
+    return s >= base * AUTO_SPEED_RANGE[0] && s <= base * AUTO_SPEED_RANGE[1] ? s : null;
   }
   toJSON() {
     return { lastOdo: this.lastOdo, primed: this.primed, totalKm: this.totalKm, totalRawHours: this.totalRawHours, pendingRawHours: this.pendingRawHours };
@@ -380,7 +390,10 @@ const TRIP_EXTRAS = () => ({ id: newTripId(), startedAt: null, lastActiveAt: nul
   maxLeanLeft: 0, maxLeanRight: 0, maxCoolant: null });
 export class Trip {
   constructor(saved = {}) {
-    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, TRIP_EXTRAS(), saved);
+    Object.assign(this, { odoStart: null, odo: null, fuelL: 0, measuredKm: 0, measuredFuelL: null, wheelKm: 0, runS: 0 }, TRIP_EXTRAS(), saved);
+    // Economy is measured km over the fuel burned on exactly those km. Older saved trips only have the total.
+    if (this.measuredFuelL === null) this.measuredFuelL = this.measuredKm > 0 ? this.fuelL : 0;
+    this.stretchFuelL = 0; // fuel since the last odometer tick
     this.lastSampleAt = null; // Wall clock of the previous sample(); never saved.
     this.speedEma = null;
     // Recover from stale high wheelKm saved by earlier uncalibrated/mis-decoded speed bugs.
@@ -391,6 +404,7 @@ export class Trip {
       this.wheelKm = 0;
     }
     this.lastFuelUs = null;  // Device clock; meaningless across sessions, never saved.
+    this.fuelGap = true;     // fuel flow missed since the last odometer tick (new session or dropped link)
     this.lastWheelUs = null; // Device clock; meaningless across sessions, never saved.
   }
   observe(frames, fuelScale = DEFAULT_CALIBRATION.fuelScale, speedScale = null) {
@@ -401,8 +415,10 @@ export class Trip {
         const dt = this.lastFuelUs === null ? 0 : (f.us - this.lastFuelUs) / 1e6;
         if (dt > 0 && dt <= 1) {
           this.fuelL += lh * dt / 3600;
+          this.stretchFuelL += lh * dt / 3600;
           if (lh > 0) this.runS += dt;
         }
+        if (!(dt > 0 && dt <= 0.5)) this.fuelGap = true; // 25 a second: half a second without one is a dropped link
         this.lastFuelUs = f.us;
       } else if (f.id === 0x12d && speedScale) {
         const spd = u12Lo(f.data, 1) * speedScale;
@@ -414,7 +430,12 @@ export class Trip {
         this.odoStart ??= odo;
         const step = this.odo === null ? 0 : odo - this.odo;
         const fuelLive = this.lastFuelUs !== null && f.us - this.lastFuelUs >= 0 && f.us - this.lastFuelUs < 2e6;
-        if (step > 0 && step <= 1 && fuelLive) this.measuredKm += step;
+        // Distance ridden while fuel was not counted would make the economy too high: skip that stretch.
+        if (step > 0 && step <= 1 && fuelLive && !this.fuelGap) {
+          this.measuredKm += step;
+          this.measuredFuelL += this.stretchFuelL;
+        }
+        if (step !== 0 || this.odo === null) { this.fuelGap = !fuelLive; this.stretchFuelL = 0; }
         this.odo = odo;
       }
     }
@@ -440,14 +461,15 @@ export class Trip {
     if (Number.isFinite(tel.coolant)) this.maxCoolant = Math.max(this.maxCoolant ?? -Infinity, tel.coolant);
   }
   reset() {
-    Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, wheelKm: 0, runS: 0 }, TRIP_EXTRAS());
+    Object.assign(this, { odoStart: this.odo, fuelL: 0, measuredKm: 0, measuredFuelL: 0, wheelKm: 0, runS: 0, stretchFuelL: 0 }, TRIP_EXTRAS());
     this.speedEma = null;
   }
   stats() {
     const ecoKm = this.measuredKm >= 0.3 ? this.measuredKm : (this.wheelKm >= 0.05 ? this.wheelKm : 0);
     const hasSample = this.fuelL >= 0.0045 && ecoKm > 0 && (this.measuredKm >= 0.2 || this.wheelKm >= 0.05);
     const distance = this.odo === null || this.odoStart === null ? (this.wheelKm > 0 ? this.wheelKm : null) : Math.max(0, this.odo - this.odoStart);
-    const economy = hasSample ? Math.min(99.9, ecoKm / this.fuelL) : null;
+    const ecoFuel = ecoKm === this.measuredKm && this.measuredFuelL >= 0.0045 ? this.measuredFuelL : this.fuelL;
+    const economy = hasSample ? Math.min(99.9, ecoKm / ecoFuel) : null;
     return {
       distance,
       fuelL: this.fuelL,
@@ -463,7 +485,7 @@ export class Trip {
     };
   }
   toJSON() {
-    return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, wheelKm: this.wheelKm, runS: this.runS,
+    return { odoStart: this.odoStart, odo: this.odo, fuelL: this.fuelL, measuredKm: this.measuredKm, measuredFuelL: this.measuredFuelL, wheelKm: this.wheelKm, runS: this.runS,
       id: this.id, startedAt: this.startedAt, lastActiveAt: this.lastActiveAt, movingS: this.movingS, maxSpeed: this.maxSpeed,
       maxRpm: this.maxRpm, maxLeanLeft: this.maxLeanLeft, maxLeanRight: this.maxLeanRight, maxCoolant: this.maxCoolant };
   }

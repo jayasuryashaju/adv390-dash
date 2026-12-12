@@ -1,4 +1,4 @@
-import { Trip, AutoSpeedCalibrator, RearBrake, BLE, commands, crc32, otaCommands, createClock, parseFramePacket, encodeFramePacket, hex, idLabel, frameKey, CaptureStore,
+import { Trip, AutoSpeedCalibrator, AUTO_SPEED_MIN_KM, RearBrake, BLE, commands, crc32, otaCommands, createClock, parseFramePacket, encodeFramePacket, hex, idLabel, frameKey, CaptureStore,
   decodeSignal, validateSignal, toCsv, KTM_MAP, DEFAULT_CALIBRATION, sanitizeCalibration, decodeKtm, IdHunter, maskLabel, demoFrames } from './core.mjs';
 import { TRIP_KINDS, AUTO_TRIP_GAP_MS, autoTripEnded, worthLogging, tripRecord, acceptFix, routePath, toGpx } from './triplog.mjs';
 import { TripStore, TripSync } from './tripstore.mjs';
@@ -9,7 +9,7 @@ const demo = new URLSearchParams(location.search).has('demo');
 
 // Demo data must never touch the real bike's trips, calibration or saved signals.
 const scope = demo ? '-demo' : '';
-const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v1${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
+const keys = { signals: `adv390-signals-v1${scope}`, calibration: `adv390-calibration-v1${scope}`, autoSpeed: `adv390-autospeed-v2${scope}`, theme: 'adv390-theme', tiles: 'adv390-tiles-v2', shift: 'adv390-shift-v1', palette: 'adv390-palette-v1', hideKnown: 'adv390-hide-known-v1', trips: `adv390-trips-v1${scope}`,
   autoTrip: `adv390-autotrip-v1${scope}`, sync: 'adv390-sync-v1', gps: 'adv390-gps-v1', design: 'adv390-design-v1' };
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { notice('Browser storage is unavailable; settings last until you close this page.'); } };
@@ -24,6 +24,19 @@ const telemetry = () => {
 };
 let signals = load(keys.signals, []).flatMap(s => { try { return [validateSignal(s)]; } catch { return []; } });
 let calibration = sanitizeCalibration(load(keys.calibration, {}));
+// One-time repairs of settings saved by older versions:
+// - the old odometer self-calibration counted distance ridden while the link was down and learned a speed scale twice
+//   too high; it starts again (adv390-autospeed-v2) from the known 1/16 km/h per step;
+// - the unit's Settings only offered "Tank holds", so a fuel-left figure (6 L) was saved as the tank size.
+if (calibration.speedAuto && localStorage.getItem(keys.autoSpeed) === null) {
+  calibration = { ...calibration, speedScale: DEFAULT_CALIBRATION.speedScale, speedCalibrated: false, speedAuto: false };
+  localStorage.removeItem(keys.autoSpeed.replace('-v2', '-v1'));
+  save(keys.calibration, calibration);
+}
+if (calibration.tankL < 8 && !calibration.fuelBase) {
+  calibration = { ...calibration, tankL: DEFAULT_CALIBRATION.tankL, fuelBase: { left: calibration.tankL, used: null } };
+  save(keys.calibration, calibration);
+}
 if (demo) calibration.leanCalibrated = true; // generated lean is already in degrees
 const autoSpeed = new AutoSpeedCalibrator(load(keys.autoSpeed, {}));
 const trips = [0, 1].map(i => new Trip(load(keys.trips, [])[i] ?? {}));
@@ -193,8 +206,10 @@ class NativeBleTransport {
     clearInterval(this.timer);
     if (!this.wanted) { this.h.state('idle'); return; }
     this.h.state('reconnecting');
-    const wait = Math.min(10000, 500 * 2 ** (this.retries = this.retries + 1) / 2);
-    setTimeout(() => this.open().catch(() => this.lost()), wait);
+    // Quick retries: when Android restarts Bluetooth the reader is back within seconds. One retry pending at a time.
+    const wait = Math.min(3000, 500 * 2 ** (this.retries = this.retries + 1) / 2);
+    clearTimeout(this.retry);
+    this.retry = setTimeout(() => this.open().catch(() => this.lost()), wait);
   }
   disconnect() { this.wanted = false; window.NativeBle.disconnect(this.id).catch(() => {}).finally(() => this.lost()); }
 }
@@ -406,7 +421,11 @@ const tankL = () => calibration.tankL ?? DEFAULT_CALIBRATION.tankL;
 // at that moment minus what has been used since. A Trip 2 reset (a new brim fill-up) goes back to the tank-size count.
 const fuelLeft = () => {
   const base = calibration.fuelBase;
-  if (base && trips[1].fuelL >= base.used) return Math.max(0, base.left - (trips[1].fuelL - base.used));
+  if (base && base.used === null) { // repaired setting: count from Trip 2 as it is now
+    calibration = { ...calibration, fuelBase: { ...base, used: trips[1].fuelL } };
+    save(keys.calibration, calibration);
+  }
+  if (base && trips[1].fuelL >= calibration.fuelBase.used) return Math.max(0, calibration.fuelBase.left - (trips[1].fuelL - calibration.fuelBase.used));
   return Math.max(0, tankL() - trips[1].fuelL);
 };
 // Range from fuel left and the measured economy (Trip 2 first, it spans the tank; else Trip 1).
@@ -1509,7 +1528,7 @@ function renderSignals() {
   document.querySelectorAll('#ktm-map [data-key]').forEach(td => { td.textContent = formatLive(tel[td.dataset.key]); });
   $('cal-speed-state').textContent = calibration.speedCalibrated
     ? `${calibration.speedAuto ? 'Auto-calibrated from odometer' : 'Manual calibration'}: 1 raw step = ${calibration.speedScale.toPrecision(4)} km/h.`
-    : `Auto-calibrating against 0x55A odometer (${autoSpeed.totalKm.toFixed(1)} / 0.5 km). Using ${DEFAULT_CALIBRATION.speedScale} km/h per step meanwhile.`;
+    : `Auto-calibrating against 0x55A odometer (${autoSpeed.totalKm.toFixed(1)} / ${AUTO_SPEED_MIN_KM} km). Using ${DEFAULT_CALIBRATION.speedScale} km/h per step meanwhile.`;
   $('cal-fuel-state').textContent = `${calibration.fuelCalibrated ? 'Calibrated' : 'Not calibrated, using a guess'}: ${(calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale).toPrecision(3)} L/h per step. Trip 2 has counted ${trips[1].fuelL.toFixed(2)} L, so about ${fuelLeft().toFixed(1)} of ${tankL()} L is left.`;
   if (document.activeElement !== $('cal-tank-value')) $('cal-tank-value').value = tankL();
   if (!$('cal-brake').disabled) $('cal-brake-state').textContent = `100 % = raw ${(calibration.brakeMax ?? DEFAULT_CALIBRATION.brakeMax).toLocaleString()}. Raw now: ${tel.frontBrake?.toLocaleString() ?? '--'}.`;

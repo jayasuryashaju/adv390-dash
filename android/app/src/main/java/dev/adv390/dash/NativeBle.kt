@@ -2,6 +2,7 @@ package dev.adv390.dash
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -14,7 +15,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -160,6 +164,42 @@ class NativeBle(private val context: Context, private val page: Page) {
         deviceId = address
         pendingConnect = id
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        if (gatt == null) { // Bluetooth is off or restarting
+            pendingConnect = null
+            page.reject(id, "NetworkError", "Bluetooth is not ready")
+            return
+        }
+        main.removeCallbacks(connectTimeout)
+        main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
+    }
+
+    /** A connection attempt that has not finished: give up so the page tries again. */
+    private val connectTimeout = Runnable {
+        val id = pendingConnect ?: return@Runnable
+        Log.w(TAG, "connection attempt timed out")
+        pendingConnect = null
+        closeGatt()
+        page.reject(id, "NetworkError", "Connection timed out")
+    }
+
+    /** Android restarts Bluetooth when the chip resets: drop the link at once instead of waiting it out. */
+    private val adapterState = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state != BluetoothAdapter.STATE_TURNING_OFF && state != BluetoothAdapter.STATE_OFF) return
+            if (gatt == null) return
+            Log.w(TAG, "Bluetooth turning off; dropping the link")
+            val address = deviceId
+            val wasPending = pendingConnect
+            pendingConnect = null
+            closeGatt()
+            if (wasPending != null) page.reject(wasPending, "NetworkError", "Bluetooth restarted")
+            else if (address != null) page.disconnected(address)
+        }
+    }
+
+    init {
+        context.registerReceiver(adapterState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
     }
 
     private fun disconnect() {
@@ -170,6 +210,7 @@ class NativeBle(private val context: Context, private val page: Page) {
 
     private fun closeGatt() {
         main.removeCallbacks(watch)
+        main.removeCallbacks(connectTimeout)
         flush.run() // what arrived before the drop still counts
         failAll("NetworkError", "Disconnected")
         gatt?.let { runCatching { it.close() } }
@@ -182,8 +223,9 @@ class NativeBle(private val context: Context, private val page: Page) {
             main.post {
                 if (g !== gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    // A short connection interval for the frame stream, bigger packets, then the services.
-                    g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                    // Bigger packets, then the services. The connection interval stays at Android's balanced
+                    // default: the fast one (CONNECTION_PRIORITY_HIGH) left the phone's Bluetooth/Wi-Fi chip too little
+                    // air time beside wireless CarPlay, and the chip reset itself over and over (Hardware Error 0x0f).
                     if (!g.requestMtu(247)) g.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val address = deviceId
@@ -332,6 +374,7 @@ class NativeBle(private val context: Context, private val page: Page) {
 
     /** The page is going away: let go of the reader. */
     fun close() {
+        runCatching { context.unregisterReceiver(adapterState) }
         stopScan()
         disconnect()
         closeGatt()
@@ -345,6 +388,7 @@ class NativeBle(private val context: Context, private val page: Page) {
         /** The page reads the reader's status every second, so a healthy link is never this quiet. */
         private const val STALL_MS = 5_000L
         private const val OP_TIMEOUT_MS = 5_000L
+        private const val CONNECT_TIMEOUT_MS = 12_000L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         /** How the page names a notification stream; native-ble-android.js builds the same. */

@@ -151,7 +151,7 @@ test('wheel speeds from 0x12D packed 12-bit pairs (hand-spin and rolling capture
   const stand = decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30'), frame(0x12e, '00,00,3B,00,00,00,C0,2E')));
   assert.equal(stand.frontWheelRaw, 0);
   assert.equal(stand.rearWheelRaw, 82);
-  assert.ok(Math.abs(stand.speed - 8.2) < 1e-9);
+  assert.ok(Math.abs(stand.speed - 82 * DEFAULT_CALIBRATION.speedScale) < 1e-9);
   assert.equal(stand.speedFilteredRaw, 59);
   assert.equal(decodeKtm(rowsOf(frame(0x12d, '00,00,52,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, speedScale: 0.25 }).speed, 20.5);
 
@@ -160,7 +160,7 @@ test('wheel speeds from 0x12D packed 12-bit pairs (hand-spin and rolling capture
   const roll = decodeKtm(rowsOf(frame(0x12d, '04,B0,47,00,74,00,6E,94'), frame(0x12e, '02,00,22,00,00,00,C0,B6')));
   assert.equal(roll.frontWheelRaw, 75);
   assert.equal(roll.rearWheelRaw, 71);
-  assert.ok(Math.abs(roll.speed - 7.1) < 1e-9);
+  assert.ok(Math.abs(roll.speed - 71 * DEFAULT_CALIBRATION.speedScale) < 1e-9);
   assert.equal(roll.speedFilteredRaw, 34);
 });
 
@@ -174,7 +174,7 @@ test('ride mode 0x120 D4 and traction control 0x12A D1 (owner capture)', () => {
 });
 
 test('fuel rate from 0x540 D1 and instant economy', () => {
-  const tel = decodeKtm(rowsOf(frame(0x540, '00,15,00,11,00,02,25,00'), frame(0x12d, '00,01,F4,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, fuelScale: 0.02 });
+  const tel = decodeKtm(rowsOf(frame(0x540, '00,15,00,11,00,02,25,00'), frame(0x12d, '00,01,F4,00,00,00,80,30')), { ...DEFAULT_CALIBRATION, fuelScale: 0.02, speedScale: 0.1 });
   assert.equal(tel.fuelRaw, 21);
   assert.ok(Math.abs(tel.fuelRate - 0.42) < 1e-9);
   assert.ok(Math.abs(tel.instantEconomy - 50 / 0.42) < 1e-9);  // 50 km/h at 0.42 L/h
@@ -238,7 +238,7 @@ test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer a
   const { AutoSpeedCalibrator } = await import('../web/core.mjs');
   const cal = new AutoSpeedCalibrator();
   // Simulate riding at true 60 km/h where real 0x12D scale is 0.0625 (so raw = 960 = 0x3C0 in both front & rear 12-bit fields).
-  // 0.1 km takes 6 seconds; prime on first 0.1 km tick, then measure 0.6 km (36 s).
+  // 0.1 km takes 6 seconds; prime on first 0.1 km tick, then measure 1.4 km (84 s).
   const raw = 960;
   const d0 = (raw >> 4) & 0xff, d1 = ((raw & 0x0f) << 4) | ((raw >> 8) & 0x0f), d2 = raw & 0xff;
   const hex = n => n.toString(16).padStart(2, '0');
@@ -246,7 +246,7 @@ test('AutoSpeedCalibrator derives speedScale automatically from 0x55A odometer a
   const odo = (tenths, us) => ({ ...frame(0x55a, `00,${hex((tenths >> 8) & 0xff)},${hex(tenths & 0xff)},00,00,00,00,00`), us });
 
   cal.observe([odo(22417, 0)]); // initial anchor in mid-bucket
-  for (let s = 1; s <= 45; s++) {
+  for (let s = 1; s <= 95; s++) {
     for (let k = 0; k < 25; k++) cal.observe([spd((s * 1000 + k * 40 - 960) * 1000)]);
     if (s % 6 === 0) cal.observe([odo(22417 + Math.floor(s / 6), s * 1e6)]);
   }
@@ -318,4 +318,44 @@ test('Trip heals stale inflated wheelKm and never reports 300+ km/L on startup',
 
   const tinySample = new Trip({ odoStart: 2143, odo: 2143.3, fuelL: 0.003, measuredKm: 0.3, wheelKm: 0.3, runS: 10 });
   assert.equal(tinySample.stats().economy, null);
+});
+
+test('AutoSpeedCalibrator ignores odometer distance ridden while the link was down', async () => {
+  const { AutoSpeedCalibrator } = await import('../web/core.mjs');
+  const cal = new AutoSpeedCalibrator();
+  const raw = 960; // 60 km/h at the true 1/16 km/h per step
+  const d0 = (raw >> 4) & 0xff, d1 = ((raw & 0x0f) << 4) | ((raw >> 8) & 0x0f), d2 = raw & 0xff;
+  const hex = n => n.toString(16).padStart(2, '0');
+  const spd = us => ({ ...frame(0x12d, `${hex(d0)},${hex(d1)},${hex(d2)},00,00,00,80,30`), us });
+  const odo = (tenths, us) => ({ ...frame(0x55a, `00,${hex((tenths >> 8) & 0xff)},${hex(tenths & 0xff)},00,00,00,00,00`), us });
+  cal.observe([odo(22417, 0)]);
+  // 3 km at 60 km/h (one 0.1 km tick every 6 s); in every other stretch the link drops for 2 of its 6 s.
+  for (let s = 1; s <= 180; s++) {
+    const down = Math.floor((s - 1) / 6) % 2 === 1 && (s % 6 === 2 || s % 6 === 3);
+    if (!down) for (let k = 0; k < 25; k++) cal.observe([spd((s * 1000 + k * 40 - 960) * 1000)]);
+    if (s % 6 === 0) cal.observe([odo(22417 + s / 6, s * 1e6)]);
+  }
+  const scale = cal.scale();
+  assert.ok(scale !== null);
+  assert.ok(Math.abs(scale - 0.0625) < 0.002, `scale ${scale}`);
+});
+
+test('Trip economy skips odometer distance ridden while fuel was not counted', () => {
+  const trip = new Trip();
+  const fuel = us => ({ ...frame(0x540, '00,64,00,00,00,02,80,00'), us }); // 1.8 L/h at 0.018
+  const odo = (tenths, us) => ({ ...frame(0x55a, `00,${(tenths >> 8).toString(16)},${(tenths & 0xff).toString(16)},00,00,00,00,00`), us });
+  // 60 km/h: a 0.1 km tick every 6 s. Every other stretch the link is down for 5 s of the 6.
+  let us = 0;
+  trip.observe([odo(22400, 0)], 0.018);
+  for (let tick = 1; tick <= 40; tick++) {
+    for (let k = 0; k < 60; k++) {
+      us += 100000;
+      if (tick % 2 === 0 && k < 50) continue;
+      trip.observe([fuel(us)], 0.018);
+    }
+    trip.observe([odo(22400 + tick, us)], 0.018);
+  }
+  const st = trip.stats();
+  // True economy: 60 km/h / 1.8 L/h = 33.3 km/L; counting the dropped stretches' distance would read about 55.
+  assert.ok(Math.abs(st.economy - 33.3) < 2, `economy ${st.economy}`);
 });
