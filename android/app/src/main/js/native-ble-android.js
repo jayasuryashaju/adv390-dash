@@ -42,7 +42,12 @@
       error.name = name;
       p.reject(error);
     },
-    notify(stream, base64) { listeners.get(stream)?.(toView(base64)); },
+    // A batch of notifications for one stream, oldest first (the app hands them over every 40 ms).
+    notify(stream, batch) {
+      const listener = listeners.get(stream);
+      if (!listener) return;
+      for (const base64 of Array.isArray(batch) ? batch : [batch]) listener(toView(base64));
+    },
     disconnected(id) {
       const callback = onDisconnect.get(id);
       onDisconnect.delete(id);

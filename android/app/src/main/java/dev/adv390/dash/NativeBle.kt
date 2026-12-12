@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Base64
 import android.util.Log
@@ -33,6 +34,11 @@ import java.util.UUID
  *
  * One reader at a time. GATT operations run one after another, as Android requires. Each call from
  * the page carries an id; the answer goes back with [Page.resolve] or [Page.reject].
+ *
+ * The reader sends dozens of notifications a second. They reach the page in batches, at most every
+ * [FLUSH_MS], so the page is not called for each one. A link that has gone quiet (no notification and
+ * no answer for [STALL_MS], or one GATT operation stuck for [OP_TIMEOUT_MS]) is dropped at once, so
+ * the page reconnects instead of showing frozen values until Android gives up on its own.
  */
 @SuppressLint("MissingPermission") // Every entry point checks the permissions first.
 class NativeBle(private val context: Context, private val page: Page) {
@@ -40,7 +46,8 @@ class NativeBle(private val context: Context, private val page: Page) {
     interface Page {
         fun resolve(id: Int, json: String)
         fun reject(id: Int, name: String, message: String)
-        fun notify(key: String, base64: String)
+        /** [batch] is a JSON array of base64 values, oldest first. */
+        fun notify(key: String, batch: String)
         fun disconnected(deviceId: String)
     }
 
@@ -56,6 +63,12 @@ class NativeBle(private val context: Context, private val page: Page) {
     private class Op(val id: Int, val start: () -> Unit)
     private val ops = ArrayDeque<Op>()
     private var current: Op? = null
+    private var currentSince = 0L
+
+    /** Notifications not yet handed to the page, per stream; filled on Binder threads. */
+    private val waiting = LinkedHashMap<String, JSONArray>()
+    private var flushQueued = false
+    @Volatile private var lastHeard = 0L
 
     /** True while the reader is connected; the updater waits for it to end. */
     @Volatile var connected = false
@@ -156,6 +169,8 @@ class NativeBle(private val context: Context, private val page: Page) {
     }
 
     private fun closeGatt() {
+        main.removeCallbacks(watch)
+        flush.run() // what arrived before the drop still counts
         failAll("NetworkError", "Disconnected")
         gatt?.let { runCatching { it.close() } }
         gatt = null
@@ -167,7 +182,8 @@ class NativeBle(private val context: Context, private val page: Page) {
             main.post {
                 if (g !== gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    // Bigger packets for the frame stream, then the reader's services.
+                    // A short connection interval for the frame stream, bigger packets, then the services.
+                    g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                     if (!g.requestMtu(247)) g.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val address = deviceId
@@ -191,6 +207,9 @@ class NativeBle(private val context: Context, private val page: Page) {
                 pendingConnect = null
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     connected = true
+                    lastHeard = SystemClock.elapsedRealtime()
+                    main.removeCallbacks(watch)
+                    main.postDelayed(watch, WATCH_MS)
                     page.resolve(id, "null")
                 } else {
                     page.reject(id, "NetworkError", "Service discovery failed ($status)")
@@ -202,7 +221,14 @@ class NativeBle(private val context: Context, private val page: Page) {
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
             val key = key(g.device.address, ch.service.uuid, ch.uuid)
             val data = Base64.encodeToString(value, Base64.NO_WRAP)
-            main.post { page.notify(key, data) }
+            lastHeard = SystemClock.elapsedRealtime()
+            synchronized(waiting) {
+                waiting.getOrPut(key) { JSONArray() }.put(data)
+                if (!flushQueued) {
+                    flushQueued = true
+                    main.postDelayed(flush, FLUSH_MS)
+                }
+            }
         }
 
         override fun onCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
@@ -215,6 +241,31 @@ class NativeBle(private val context: Context, private val page: Page) {
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             main.post { finish(status) { "null" } }
+        }
+    }
+
+    private val flush = Runnable {
+        val batches = synchronized(waiting) {
+            flushQueued = false
+            waiting.toList().also { waiting.clear() }
+        }
+        for ((key, values) in batches) page.notify(key, values.toString())
+    }
+
+    /** Drops a link that has gone quiet or has a GATT operation stuck; the page then reconnects. */
+    private val watch = object : Runnable {
+        override fun run() {
+            if (gatt == null || !connected) return
+            val now = SystemClock.elapsedRealtime()
+            val stuck = current != null && now - currentSince > OP_TIMEOUT_MS
+            if (stuck || now - lastHeard > STALL_MS) {
+                Log.w(TAG, if (stuck) "GATT operation stuck; dropping the link" else "reader silent; dropping the link")
+                val address = deviceId
+                closeGatt()
+                if (address != null) page.disconnected(address)
+                return
+            }
+            main.postDelayed(this, WATCH_MS)
         }
     }
 
@@ -233,12 +284,14 @@ class NativeBle(private val context: Context, private val page: Page) {
         if (current != null) return
         val op = ops.removeFirstOrNull() ?: return
         current = op
+        currentSince = SystemClock.elapsedRealtime()
         runCatching(op.start).onFailure { fail(op, "OperationError", it.message ?: it.toString()) }
     }
 
     private fun finish(status: Int, value: () -> String) {
         val op = current ?: return
         current = null
+        lastHeard = SystemClock.elapsedRealtime()
         if (status == BluetoothGatt.GATT_SUCCESS) page.resolve(op.id, value())
         else page.reject(op.id, "NetworkError", "GATT error $status")
         next()
@@ -287,6 +340,11 @@ class NativeBle(private val context: Context, private val page: Page) {
     companion object {
         private const val TAG = "BikeDash"
         private const val KEY_LAST = "last_reader"
+        private const val FLUSH_MS = 40L
+        private const val WATCH_MS = 1_000L
+        /** The page reads the reader's status every second, so a healthy link is never this quiet. */
+        private const val STALL_MS = 5_000L
+        private const val OP_TIMEOUT_MS = 5_000L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         /** How the page names a notification stream; native-ble-android.js builds the same. */

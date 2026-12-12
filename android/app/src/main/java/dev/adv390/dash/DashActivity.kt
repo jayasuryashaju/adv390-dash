@@ -193,8 +193,8 @@ class DashActivity : ComponentActivity() {
         override fun resolve(id: Int, json: String) = js("window.__bikeDashBle?.resolve($id, $json)")
         override fun reject(id: Int, name: String, message: String) =
             js("window.__bikeDashBle?.reject($id, ${JSONObject.quote(name)}, ${JSONObject.quote(message)})")
-        override fun notify(key: String, base64: String) =
-            js("window.__bikeDashBle?.notify(${JSONObject.quote(key)}, '$base64')")
+        override fun notify(key: String, batch: String) =
+            js("window.__bikeDashBle?.notify(${JSONObject.quote(key)}, $batch)")
         override fun disconnected(deviceId: String) = js("window.__bikeDashBle?.disconnected(${JSONObject.quote(deviceId)})")
     }
 

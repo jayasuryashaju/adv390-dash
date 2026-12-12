@@ -37,10 +37,15 @@ let lastDeviceUs = 0, lastPacketAt = 0, lastAutoCalSave = 0, lastTripSample = 0;
 let engineRunning = false, keysTimer = 0;
 let lastStartPressAt = -Infinity; // The bus stays up while cranking; 0x120 D3 bit 0x10 shows the start button.
 
+// A notice shows for a few seconds (longer ones a little longer) and then goes; a tap closes it sooner.
+let noticeTimer = 0;
 function notice(text) {
+  clearTimeout(noticeTimer);
   $('notice').hidden = !text;
   $('notice').textContent = text || '';
+  if (text) noticeTimer = setTimeout(() => notice(''), Math.min(8000, 3000 + text.length * 40));
 }
+$('notice').addEventListener('click', () => notice(''));
 
 // ===========================================================================
 // Transports: Web Bluetooth, and generated demo traffic with the same packets
