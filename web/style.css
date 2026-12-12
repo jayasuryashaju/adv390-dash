@@ -868,3 +868,12 @@ dialog form { display: grid; gap: .9rem; }
 .screen-svg .lean-mini image { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55)); }
 .ota-box { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--rule); display: grid; gap: .5rem; }
 .ota-box progress { width: 100%; height: 10px; accent-color: var(--accent); }
+
+/* Bike unit (Bike Dash on the bike's own phone): only what a rider needs. */
+.unit-only { display: none; }
+.unit .unit-only { display: block; }
+.unit .unit-hide, .unit #signals-empty { display: none !important; }
+/* Theme picker on the unit: one row of six designs, names only, colours underneath. */
+.unit .look-dialog { width: min(1100px, calc(100vw - 24px)); }
+.unit .design-picker { grid-template-columns: repeat(6, 1fr); }
+.unit .design-card > span { display: none; }

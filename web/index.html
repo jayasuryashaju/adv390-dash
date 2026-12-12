@@ -349,7 +349,7 @@
         <button type="button" class="key back" id="trips-back">
           <svg class="i" aria-hidden="true"><use href="#i-caret-left"/></svg>Ride</button>
         <h1>Trips and fuel</h1>
-        <span class="flag" id="fuel-flag" title="Calibrate at a brim fill-up in Signals, Fuel">Fuel not calibrated</span>
+        <span class="flag" id="fuel-flag" title="Match the bike's AVG in Settings, Fuel">Fuel not calibrated</span>
         <button type="button" class="key small head-end" id="open-log"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>Trip log</button>
       </div>
 
@@ -455,7 +455,7 @@
           </select>
         </label>
       </div>
-      <details class="sync-card" id="sync-card">
+      <details class="sync-card unit-hide" id="sync-card">
         <summary><svg class="i" aria-hidden="true"><use href="#i-cloud"/></svg><b>Sync and GPS</b><span class="sync-state" id="sync-state">Not set up</span></summary>
         <div class="sync-body">
           <form id="sync-form" class="sync-form">
@@ -577,7 +577,8 @@
 
     <!-- SIGNALS ------------------------------------------------------------->
     <section id="view-signals" class="view signals" hidden aria-label="Signal definitions">
-      <div class="split">
+      <h1 class="unit-only">Settings</h1>
+      <div class="split unit-hide">
         <div>
           <h1>Built-in KTM map</h1>
           <p class="hint">Green badges were checked on your bike against the dash or your hands on the controls. Outlined ones are decoded from captures or from other KTMs, so check them as you ride. Your bike does not send 0x12B, so lean still needs a new ID.</p>
@@ -589,7 +590,7 @@
           <span class="badge absent">ID not sent on your bike</span>
         </div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap unit-hide">
         <table class="map">
           <thead><tr><th>Signal</th><th>ID</th><th>Where</th><th>Rule</th><th class="num">Live</th><th>Status</th></tr></thead>
           <tbody id="ktm-map"></tbody>
@@ -599,8 +600,8 @@
       <div class="calibration">
         <div class="cal-block">
           <h2>Speed</h2>
-          <p class="hint">Auto-calibrates automatically from the bike's odometer (0x55A) after 0.5 km of riding. Optional manual override below.</p>
-          <form id="cal-speed" class="inline-form">
+          <p class="hint">Sets itself from the bike's odometer after 0.5 km of riding.</p>
+          <form id="cal-speed" class="inline-form unit-hide">
             <label>Dash shows <input id="cal-speed-value" type="number" min="1" max="250" step="0.5" required> km/h</label>
             <button type="submit">Calibrate speed</button>
             <button type="button" id="cal-speed-auto" class="quiet">Auto</button>
@@ -609,11 +610,11 @@
         </div>
         <div class="cal-block">
           <h2>Lean</h2>
-          <p class="hint">Hold the bike upright and set zero. Then lean it against a known angle (a phone level works) and enter that angle.</p>
+          <p class="hint">Works as it is. If it does not read 0° with the bike held upright, hold it upright and tap the button.</p>
           <div class="inline-form">
             <button type="button" id="cal-lean-zero">Set upright as zero</button>
           </div>
-          <form id="cal-lean" class="inline-form">
+          <form id="cal-lean" class="inline-form unit-hide">
             <label>Bike is at <input id="cal-lean-value" type="number" min="5" max="60" step="1" required>°</label>
             <button type="submit">Calibrate lean</button>
           </form>
@@ -662,16 +663,16 @@
         </div>
         <div class="cal-block">
           <h2>Fuel</h2>
-          <p class="hint">Uses 0x540 fuel flow integrated at 10 Hz. Optionally match your TFT average economy anytime, or calibrate from a brim-to-brim fill-up.</p>
+          <p class="hint">After a ride of a few km, type the AVG the bike's own display shows. Both fuel figures then match the bike.</p>
           <form id="cal-fuel-avg" class="inline-form">
             <label>Dash AVG <input id="cal-fuel-avg-value" type="number" min="5" max="80" step="0.1" required> km/L</label>
             <button type="submit">Match dash AVG</button>
           </form>
-          <form id="cal-fuel" class="inline-form">
+          <form id="cal-fuel" class="inline-form unit-hide">
             <label>Pump shows <input id="cal-fuel-value" type="number" min="0.5" max="20" step="0.01" required> L</label>
             <button type="submit" class="quiet">Fill-up calibrate</button>
           </form>
-          <form id="cal-fuel-now" class="inline-form">
+          <form id="cal-fuel-now" class="inline-form unit-hide">
             <label>Fuel left now <input id="cal-fuel-now-value" type="number" min="0" max="30" step="0.1" value="6.5" required> L</label>
             <button type="submit">Set fuel left</button>
           </form>
@@ -695,7 +696,7 @@
           </form>
           <p class="hint" id="shift-state"></p>
         </div>
-        <div class="cal-block">
+        <div class="cal-block unit-hide">
           <h2>Cluster designs and colours</h2>
           <p class="hint">Pick a design and a colour for each ride mode. The cluster changes when you change mode on the bike. On the ride screen, <b>Customise</b> changes the mode you are in.</p>
           <div id="palette-picker" class="palette-picker"></div>
@@ -703,15 +704,15 @@
         </div>
       </div>
 
-      <div class="split">
+      <div class="split unit-hide">
         <div>
           <h1>Your signals</h1>
           <p class="hint">Signals you found with "Find an ID" or entered by hand. Stored in this browser.</p>
         </div>
         <button type="button" id="add-signal">Add signal</button>
       </div>
-      <div id="signals" class="signal-grid"></div>
-      <p id="signals-empty" class="empty">No signals saved yet.</p>
+      <div id="signals" class="signal-grid unit-hide"></div>
+      <p id="signals-empty" class="empty unit-hide">No signals saved yet.</p>
     </section>
   </main>
 
@@ -719,8 +720,8 @@
   <nav class="keys" aria-label="Pages">
     <span class="keys-mark" aria-hidden="true" translate="no">ADV390</span>
     <button type="button" class="view-btn" data-view="ride" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-speedometer"/></svg><span>Ride</span></button>
-    <button type="button" class="view-btn" data-view="bus"><svg class="i" aria-hidden="true"><use href="#i-broadcast"/></svg><span>Bus</span></button>
-    <button type="button" class="view-btn" data-view="find"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg><span>Find<span class="wide"> an ID</span></span></button>
+    <button type="button" class="view-btn unit-hide" data-view="bus"><svg class="i" aria-hidden="true"><use href="#i-broadcast"/></svg><span>Bus</span></button>
+    <button type="button" class="view-btn unit-hide" data-view="find"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg><span>Find<span class="wide"> an ID</span></span></button>
     <button type="button" class="view-btn" data-view="signals"><svg class="i" aria-hidden="true"><use href="#i-sliders-horizontal"/></svg><span>Signals</span></button>
     <span class="keys-gap"></span>
     <button type="button" id="connect" class="key primary"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"/></svg><span id="connect-text">Connect</span></button>
@@ -733,7 +734,7 @@
       <div class="design-picker" id="design-picker" role="radiogroup" aria-labelledby="look-title"></div>
       <div class="palette-row single" id="palette-picker-mode"></div>
       <h3>Values</h3>
-      <p class="hint" id="tiles-hint">Choose what to show, in order, up to 8. Classic dial, Minimal and Race show the first four inside the cluster; the rest go in tiles underneath, as many as fit at a readable size. Tap a trip or fuel value while riding to open the trip details.</p>
+      <p class="hint unit-hide" id="tiles-hint">Choose what to show, in order, up to 8. Classic dial, Minimal and Race show the first four inside the cluster; the rest go in tiles underneath, as many as fit at a readable size. Tap a trip or fuel value while riding to open the trip details.</p>
       <ol class="tile-slots" id="tile-slots"></ol>
       <div class="buttons">
         <button type="button" id="tiles-add" class="quiet"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a tile</button>

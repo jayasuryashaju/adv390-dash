@@ -610,7 +610,7 @@ function renderRide(tel) {
     : rpm >= 500 ? 'Running' : rpm > 0 ? 'Stopping' : 'Engine off';
   const fmt = (v, d = 0) => v === undefined || v === null ? '--' : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
   const upper = v => (v ?? '--').toUpperCase();
-  const leanKnown = calibration.leanCalibrated && tel.lean !== undefined;
+  const leanKnown = tel.lean !== undefined;
   const values = {
     speed: fmt(tel.speed), rpm: fmt(tel.rpm), gear: tel.gear ?? '--',
     engine: engine ?? (link === 'connected' ? 'Waiting for data' : 'Not connected'),
@@ -917,7 +917,7 @@ function sampleTrips(now) {
   const tel = telemetry();
   if (autoTripEnded(autoTrip, now)) finishAutoTrip();
   if (!autoTrip && ((tel.rpm ?? 0) > 0 || (tel.speed ?? 0) >= 3)) { autoTrip = new Trip(); saveTrips(); }
-  for (const t of [autoTrip, ...trips]) t?.sample(tel, now, !!calibration.leanCalibrated);
+  for (const t of [autoTrip, ...trips]) t?.sample(tel, now, true);
 }
 
 // Files a finished trip (a frozen copy) in the log with its GPS route. Too-short trips are not logged.
@@ -1099,7 +1099,7 @@ function renderTripDetail() {
   }
   const f = figures(src), live = !!tripRef.live;
   const kind = live ? liveKind(tripRef.live) : src.kind;
-  const lean = v => (calibration.leanCalibrated || v ? fmtNum(v, 0) : '--');
+  const lean = v => fmtNum(v, 0);
   const rows = [
     ['Average economy', fmtNum(f.economy, 1), 'km/L'], ['Consumption', fmtNum(f.per100, 2), 'L/100 km'],
     ['Fuel used', fmtNum(f.fuelL, 2), 'L'], ['Average fuel rate', fmtNum(f.rateLh, 2), 'L/h'],
@@ -1467,7 +1467,7 @@ function renderLean(tel) {
   $('lean-tip').style.visibility = lean === undefined ? 'hidden' : 'visible';
   if (lean !== undefined) { leanMax.left = Math.max(leanMax.left, -lean); leanMax.right = Math.max(leanMax.right, lean); }
   $('lean-readout').textContent = lean === undefined ? '--' : Math.abs(lean) < 1 ? 'Upright' : `${Math.abs(lean).toFixed(0)}° ${lean < 0 ? 'left' : 'right'}`;
-  $('lean-extremes').textContent = `Most left ${Math.round(leanMax.left)}° · most right ${Math.round(leanMax.right)}°${calibration.leanCalibrated ? '' : ' · scale not calibrated'}`;
+  $('lean-extremes').textContent = `Most left ${Math.round(leanMax.left)}° · most right ${Math.round(leanMax.right)}°`;
 }
 
 function renderSignals() {
@@ -1479,7 +1479,7 @@ function renderSignals() {
   $('cal-fuel-state').textContent = `${calibration.fuelCalibrated ? 'Calibrated' : 'Not calibrated, using a guess'}: ${(calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale).toPrecision(3)} L/h per step. Trip 2 has counted ${trips[1].fuelL.toFixed(2)} L, so about ${fuelLeft().toFixed(1)} of ${tankL()} L is left.`;
   if (document.activeElement !== $('cal-tank-value')) $('cal-tank-value').value = tankL();
   if (!$('cal-brake').disabled) $('cal-brake-state').textContent = `100 % = raw ${(calibration.brakeMax ?? DEFAULT_CALIBRATION.brakeMax).toLocaleString()}. Raw now: ${tel.frontBrake?.toLocaleString() ?? '--'}.`;
-  $('cal-lean-state').textContent = calibration.leanCalibrated ? `Calibrated: zero at raw ${calibration.leanZero}, ${calibration.leanScale.toPrecision(3)}° per step.` : `Not calibrated. Raw lean now: ${tel.leanRaw ?? '--'}.`;
+  $('cal-lean-state').textContent = `Upright is raw ${calibration.leanZero}, ${calibration.leanScale.toPrecision(3)}° per step${calibration.leanCalibrated ? ' (your angle)' : ''}. Raw now: ${tel.leanRaw ?? '--'}.`;
 
   renderLean(tel);
 
@@ -1945,6 +1945,8 @@ handlers.state('idle');
 // Bike unit (the Bike Dash Android app on the bike): CarLink is one button away, a long press on the clock opens
 // Android's settings, and the reader connects by itself.
 if (window.BikeUnit) {
+  document.body.classList.add('unit'); // the bike unit: riding screens only, a short Settings page
+  document.querySelector('[data-view=signals] span').textContent = 'Settings';
   $('carlink-btn').hidden = false;
   $('carlink-btn').addEventListener('click', () => window.BikeUnit.openCarLink());
   // A long press on a touch screen arrives as contextmenu (a pointer timer is cancelled by text selection).
