@@ -202,7 +202,7 @@ export const KTM_MAP = [
   { key: 'absMode', label: 'ABS mode', id: 0x450, where: 'D3', rule: '01 Road, 02 Offroad (names to confirm; also 0x12A D6 02/04)', source: 'capture' },
   { key: 'traction', label: 'Traction control', id: 0x12a, where: 'D1 bit 0x10', rule: '28 on, 18 off (Offroad mode also turns it off)', source: 'confirmed' },
   { key: 'rearWheel', label: 'Rear wheel speed', id: 0x12d, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front wheel); raw × 0.685 × speed calibration; drops to 0 below ~3', source: 'capture' },
-  { key: 'speedFilteredRaw', label: 'Vehicle speed (ECU, raw)', id: 0x12e, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front); the speed shown, raw × speed calibration (0.143 km/h measured); fades out at stop', source: 'calibrate' },
+  { key: 'speedFilteredRaw', label: 'Vehicle speed (ECU, raw)', id: 0x12e, where: 'D1 low nibble + D2', rule: '12-bit BE (D0-D1 top 12 bits = front); the speed shown, raw × speed calibration (0.1215 km/h, learned from the odometer); fades out at stop', source: 'calibrate' },
   { key: 'frontWheel', label: 'Front wheel speed (0x12D)', id: 0x12d, where: 'D0-D1, top 12 bits', rule: 'Raw × 0.685 × speed calibration; drops to 0 below ~3', source: 'capture' },
   { key: 'tilt', label: 'Pitch / tilt', id: 0x12b, where: 'D5 + D6 high nibble', rule: 'Signed 12-bit', source: 'absent' },
   { key: 'lean', label: 'Lean angle', id: 0x12f, where: 'D0-D1, top 12 bits', rule: 'Signed 12-bit, right positive, minus upright zero × lean calibration (0x12B layout of the 690 is absent here)', source: 'capture' },
@@ -222,7 +222,7 @@ export const KTM_MAP = [
 // 0x120 D4 on the 390 (owner capture): the ride mode number. Names follow KTM's menu order; confirm on the dash.
 export const RIDE_MODES = { 0: 'Street', 1: 'Offroad', 2: 'Rain' };
 // fuelScale: L/h per raw step of 0x540 D1. 0.018 puts a 390 idle (raw ~21) at ~0.38 L/h: a guess until a fill-up calibrates it.
-export const DEFAULT_CALIBRATION = { speedScale: 0.143, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.018, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
+export const DEFAULT_CALIBRATION = { speedScale: 0.1215, speedCalibrated: false, leanScale: 0.1, leanZero: 0, leanCalibrated: false, brakeMax: 17500, fuelScale: 0.0463, fuelCalibrated: false, tankL: 14.5 }; // brakeMax: the owner's firm stop, raw 15-20k
 export const BRAKE_NOISE_FLOOR = 128; // At rest D1 wanders 0x00-0x30 on the owner's bike.
 
 export function sanitizeCalibration(saved = {}) {
@@ -322,7 +322,7 @@ export function decodeKtm(rows, calibration = DEFAULT_CALIBRATION, nowUs = null,
 // A 0.1 km stretch only counts when wheel speed arrived the whole way: a dropped link (or a new session) would add
 // odometer distance with no wheel time behind it and push the scale up (2x high after a ride with many drops).
 export const AUTO_SPEED_MIN_KM = 1;
-const AUTO_SPEED_RANGE = [0.8, 1.25]; // around the measured 0.143 km/h per step; anything outside is bad data
+const AUTO_SPEED_RANGE = [0.8, 1.25]; // around the learned 0.1215 km/h per step; anything outside is bad data
 export class AutoSpeedCalibrator {
   constructor(saved = {}) {
     Object.assign(this, { lastOdo: null, primed: false, totalKm: 0, totalRawHours: 0, pendingRawHours: 0 }, saved);

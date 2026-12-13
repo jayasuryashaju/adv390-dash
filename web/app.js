@@ -196,7 +196,7 @@ class NativeBleTransport {
     this.h.state('connected');
     await this.readStatus();
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.readStatus(), 1000);
+    this.timer = setInterval(() => this.readStatus(), 5000); // every 5 s: less for the busy radio to carry
   }
   async readStatus() {
     try { this.h.status(JSON.parse(new TextDecoder().decode(await window.NativeBle.read(this.id, BLE.service, BLE.status)))); } catch {}
@@ -307,7 +307,9 @@ const handlers = {
     hunter.observe(frames);
     rearBrake.observe(frames);
     autoSpeed.observe(frames);
-    const nextScale = !calibration.speedManual ? autoSpeed.scale() : null;
+    // Speed is fixed at the scale learned on the 2026-12-13 ride (0.1215 km/h per step over 6.9 km); the
+    // odometer self-calibration only reports now, so the speed never wanders at the start of a ride.
+    const nextScale = null;
     if (nextScale !== null) {
       const firstLock = !calibration.speedCalibrated;
       calibration = { ...calibration, speedScale: nextScale, speedCalibrated: true, speedAuto: true };
@@ -1530,7 +1532,7 @@ function renderSignals() {
   const tel = telemetry();
   document.querySelectorAll('#ktm-map [data-key]').forEach(td => { td.textContent = formatLive(tel[td.dataset.key]); });
   $('cal-speed-state').textContent = calibration.speedCalibrated
-    ? `${calibration.speedAuto ? 'Auto-calibrated from odometer' : 'Manual calibration'}: 1 raw step = ${calibration.speedScale.toPrecision(4)} km/h.`
+    ? `${calibration.speedManual ? 'Manual calibration' : 'Set from the odometer'}: 1 raw step = ${calibration.speedScale.toPrecision(4)} km/h.`
     : `Auto-calibrating against 0x55A odometer (${autoSpeed.totalKm.toFixed(1)} / ${AUTO_SPEED_MIN_KM} km). Using ${DEFAULT_CALIBRATION.speedScale} km/h per step meanwhile.`;
   $('cal-fuel-state').textContent = `${calibration.fuelCalibrated ? 'Calibrated' : 'Not calibrated, using a guess'}: ${(calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale).toPrecision(3)} L/h per step. Trip 2 has counted ${trips[1].fuelL.toFixed(2)} L, so about ${fuelLeft().toFixed(1)} of ${tankL()} L is left.`;
   if (document.activeElement !== $('cal-tank-value')) $('cal-tank-value').value = tankL();
@@ -1610,7 +1612,7 @@ function setView(next) {
   if (view === 'trip' && next !== 'trip') tripRef = null;
   view = next;
   history.replaceState(null, '', `#${next}`); // A reload, or a saved link, opens the same page.
-  const key = BEHIND_RIDE.includes(next) ? 'ride' : next;
+  const key = BEHIND_RIDE.includes(next) ? 'trips' : next;
   if (next === 'log') { logSignature = ''; logDirty = true; fillSyncForm(); }
   document.querySelectorAll('.view-btn').forEach(b => b.dataset.view === key ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== next;
@@ -1825,6 +1827,15 @@ $('cal-speed-auto').addEventListener('click', () => {
   save(keys.calibration, calibration);
   notice(s !== null ? `Speed set to auto-calibration (${s.toPrecision(4)} from odometer).` : 'Auto-calibration enabled; ride 0.5 km for automatic lock.');
 });
+// A new fuel scale: the fuel already counted (trips, the auto trip, the fuel-left base) changes with it, so the
+// averages and fuel left agree with the new scale at once. Economy uses measuredFuelL, so that one changes too.
+function rescaleFuel(ratio) {
+  calibration = { ...calibration, fuelScale: (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale) * ratio, fuelCalibrated: true };
+  if (calibration.fuelBase?.used) calibration.fuelBase = { ...calibration.fuelBase, used: calibration.fuelBase.used * ratio };
+  save(keys.calibration, calibration);
+  [...trips, autoTrip].forEach(t => { if (t) { t.fuelL *= ratio; t.measuredFuelL *= ratio; t.stretchFuelL *= ratio; } });
+  saveTrips();
+}
 $('cal-fuel-avg').addEventListener('submit', e => {
   e.preventDefault();
   const eco = trips[0].stats().economy ?? trips[1].stats().economy;
@@ -1832,13 +1843,23 @@ $('cal-fuel-avg').addEventListener('submit', e => {
   // 99.9 is the display cap (mostly coasting), not a measurement: matching it would set a wrong scale.
   if (eco >= 99.9) { notice('Trip 1 is mostly coasting so far. Ride a few km under power, then match the dash AVG.'); return; }
   const dashAvg = Number($('cal-fuel-avg-value').value);
-  const ratio = eco / dashAvg;
-  calibration = { ...calibration, fuelScale: (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale) * ratio, fuelCalibrated: true };
-  save(keys.calibration, calibration);
-  [...trips, autoTrip].forEach(t => { if (t) t.fuelL *= ratio; });
-  save(keys.trips, trips);
+  rescaleFuel(eco / dashAvg);
   notice(`Fuel matched to ${dashAvg} km/L (scale ${calibration.fuelScale.toPrecision(3)} L/h per step).`);
 });
+// One-time repairs that need the trips loaded:
+// - speed: fixed at the learned 0.1215 km/h per step;
+// - fuel: the old scale (0.0278, matched on a ride full of link drops) read about 34 km/L against the bike's ~20.5;
+//   0.0463 matches the bike, and what was already counted is rescaled with it.
+if (calibration.speedFix !== 1) {
+  calibration = { ...calibration, speedScale: DEFAULT_CALIBRATION.speedScale, speedCalibrated: true, speedAuto: false, speedFix: 1 };
+  save(keys.calibration, calibration);
+}
+if (calibration.fuelFix !== 1) {
+  rescaleFuel(DEFAULT_CALIBRATION.fuelScale / (calibration.fuelScale ?? DEFAULT_CALIBRATION.fuelScale));
+  calibration = { ...calibration, fuelFix: 1 };
+  save(keys.calibration, calibration);
+}
+$('state-trips').addEventListener('click', () => setView('trips'));
 $('lean-max-reset').addEventListener('click', () => { leanMax.left = leanMax.right = 0; });
 $('cal-lean-zero').addEventListener('click', () => {
   const tel = decodeKtm(store.rows, calibration, deviceNow());

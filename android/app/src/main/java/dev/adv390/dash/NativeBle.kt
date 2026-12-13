@@ -385,8 +385,8 @@ class NativeBle(private val context: Context, private val page: Page) {
         private const val KEY_LAST = "last_reader"
         private const val FLUSH_MS = 40L
         private const val WATCH_MS = 1_000L
-        /** The page reads the reader's status every second, so a healthy link is never this quiet. */
-        private const val STALL_MS = 5_000L
+        /** The reader streams frames 25 times a second, so a healthy link is never this quiet. */
+        private const val STALL_MS = 6_000L
         private const val OP_TIMEOUT_MS = 5_000L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
